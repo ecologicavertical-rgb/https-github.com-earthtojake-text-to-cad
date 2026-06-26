@@ -1,0 +1,4 @@
+interface:
+  display_name: "CAD Burr"
+  short_description: "Generate CAD with Burr design-rule checks in the loop."
+  default_prompt: "Use $cad-burr to create or modify CAD source, emit Burr design metadata, run Burr checks, repair failed source from Burr receipts, and hand supported outputs to $cad-viewer when available."
