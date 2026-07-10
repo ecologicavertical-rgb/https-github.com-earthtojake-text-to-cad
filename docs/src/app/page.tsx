@@ -33,6 +33,12 @@ const skillGroups = [
       "Creates and edits CAD models from plain-language or image requests, with STEP as the main output along with options to export to STL, 3MF and GLB.",
   },
   {
+    name: "CAD Burr",
+    path: "skills/cad-burr",
+    summary:
+      "Runs an experimental Burr design-rule check and repair loop around CAD generation.",
+  },
+  {
     name: "CAD Viewer",
     path: "skills/cad-viewer",
     summary: "Shows local browser previews for CAD, G-code, and robot files.",
