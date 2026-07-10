@@ -74,6 +74,7 @@ const ENTRY_ICON_COMPONENTS = {
   [ENTRY_ICON_KIND.GCODE]: Route,
   [ENTRY_ICON_KIND.IMPLICIT]: Code,
   [ENTRY_ICON_KIND.ROBOT]: Bot,
+  [ENTRY_ICON_KIND.STEP_GENERATED]: Code,
   [ENTRY_ICON_KIND.STEP_PART]: Package,
   [ENTRY_ICON_KIND.STL_MESH]: Cuboid,
   [ENTRY_ICON_KIND.THREE_MF_MESH]: Layers3,
@@ -103,6 +104,7 @@ function FileEntryButton({
   fileAccessBusyKey = "",
   onDownloadFileAsset,
   onExportImplicitFile,
+  onExportStepFile,
   onRevealFileAsset,
   onRevealInExplorerView,
   onCopyFileAssetReference,
@@ -184,6 +186,7 @@ function FileEntryButton({
       busyKey={fileAccessBusyKey}
       onDownloadFileAsset={onDownloadFileAsset}
       onExportImplicitFile={onExportImplicitFile}
+      onExportStepFile={onExportStepFile}
       onRevealFileAsset={onRevealFileAsset}
       onRevealInExplorerView={onRevealInExplorerView}
       onCopyFileAssetReference={onCopyFileAssetReference}
@@ -215,6 +218,7 @@ function DirectoryNode({
   fileAccessBusyKey = "",
   onDownloadFileAsset,
   onExportImplicitFile,
+  onExportStepFile,
   onRevealFileAsset,
   onRevealInExplorerView,
   onCopyFileAssetReference,
@@ -283,6 +287,7 @@ function DirectoryNode({
                     fileAccessBusyKey={fileAccessBusyKey}
                     onDownloadFileAsset={onDownloadFileAsset}
                     onExportImplicitFile={onExportImplicitFile}
+                    onExportStepFile={onExportStepFile}
                     onRevealFileAsset={onRevealFileAsset}
                     onRevealInExplorerView={onRevealInExplorerView}
                     onCopyFileAssetReference={onCopyFileAssetReference}
@@ -311,6 +316,7 @@ function DirectoryNode({
                     fileAccessBusyKey={fileAccessBusyKey}
                     onDownloadFileAsset={onDownloadFileAsset}
                     onExportImplicitFile={onExportImplicitFile}
+                    onExportStepFile={onExportStepFile}
                     onRevealFileAsset={onRevealFileAsset}
                     onRevealInExplorerView={onRevealInExplorerView}
                     onCopyFileAssetReference={onCopyFileAssetReference}
@@ -343,7 +349,7 @@ function SidebarResizeHandle({ onStartResize }) {
       onPointerDown={onStartResize}
       className="group/sidebar-resize absolute inset-y-0 -right-1.5 z-30 flex h-auto w-3 cursor-col-resize touch-none items-stretch justify-center rounded-none px-0 py-0 hover:bg-transparent"
     >
-      <span className="my-2 w-px rounded-full bg-transparent transition-colors group-hover/sidebar-resize:bg-sidebar-border group-focus-visible/sidebar-resize:bg-ring" />
+      <span className="w-px bg-transparent transition-colors group-hover/sidebar-resize:bg-ring group-focus-visible/sidebar-resize:bg-ring" />
     </Button>
   );
 }
@@ -473,6 +479,7 @@ function FileViewerContents({
   fileAccessBusyKey = "",
   onDownloadFileAsset,
   onExportImplicitFile,
+  onExportStepFile,
   onRevealFileAsset,
   onRevealInExplorerView,
   onCopyFileAssetReference,
@@ -541,6 +548,7 @@ function FileViewerContents({
                           fileAccessBusyKey={fileAccessBusyKey}
                           onDownloadFileAsset={onDownloadFileAsset}
                           onExportImplicitFile={onExportImplicitFile}
+                          onExportStepFile={onExportStepFile}
                           onRevealFileAsset={onRevealFileAsset}
                           onRevealInExplorerView={onRevealInExplorerView}
                           onCopyFileAssetReference={onCopyFileAssetReference}
@@ -568,6 +576,7 @@ function FileViewerContents({
                           fileAccessBusyKey={fileAccessBusyKey}
                           onDownloadFileAsset={onDownloadFileAsset}
                           onExportImplicitFile={onExportImplicitFile}
+                          onExportStepFile={onExportStepFile}
                           onRevealFileAsset={onRevealFileAsset}
                           onRevealInExplorerView={onRevealInExplorerView}
                           onCopyFileAssetReference={onCopyFileAssetReference}
@@ -577,13 +586,13 @@ function FileViewerContents({
                   })}
                 </SidebarMenu>
               ) : catalogErrorMessage && !hasEntries ? (
-                <p className="px-2 py-3 text-xs text-muted-foreground">CAD catalog unavailable: {catalogErrorMessage}</p>
+                <p className="px-2 py-1 text-xs text-muted-foreground">CAD catalog unavailable: {catalogErrorMessage}</p>
               ) : catalogLoading ? (
-                <p className="px-2 py-3 text-xs text-muted-foreground">Loading CAD catalog...</p>
+                <p className="px-2 py-1 text-xs text-muted-foreground">Loading CAD catalog...</p>
               ) : hasEntries ? (
-                <p className="px-2 py-3 text-xs text-muted-foreground">No CAD entries match this filter.</p>
+                <p className="px-2 py-1 text-xs text-muted-foreground">No CAD entries match this filter.</p>
               ) : (
-                <p className="px-2 py-3 text-xs text-muted-foreground">No CAD entries found.</p>
+                <p className="px-2 py-1 text-xs text-muted-foreground">No CAD entries found.</p>
               )}
             </SidebarGroupContent>
           </SidebarGroup>
@@ -619,6 +628,7 @@ export default function FileViewerSidebar({
   fileAccessBusyKey = "",
   onDownloadFileAsset,
   onExportImplicitFile,
+  onExportStepFile,
   onRevealFileAsset,
   onRevealInExplorerView,
   onCopyFileAssetReference,
@@ -662,6 +672,7 @@ export default function FileViewerSidebar({
       fileAccessBusyKey={fileAccessBusyKey}
       onDownloadFileAsset={onDownloadFileAsset}
       onExportImplicitFile={onExportImplicitFile}
+      onExportStepFile={onExportStepFile}
       onRevealFileAsset={onRevealFileAsset}
       onRevealInExplorerView={onRevealInExplorerView}
       onCopyFileAssetReference={onCopyFileAssetReference}

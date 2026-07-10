@@ -17,8 +17,8 @@ do not open PRs to `main` or push it directly.
 Do not bump the canonical release version in `plugins/cad/VERSION` during
 normal development work. Ship releases only through the single `Release`
 GitHub Actions workflow, which handles the version bump, release PR, publish
-commit to `main`, models upload, web-app deploys, semver tag, and GitHub
-Release in one run.
+commit to `main`, models upload, web-app deploys, `cadgen` PyPI publish,
+semver tag, and GitHub Release in one run.
 
 When asked to publish, make, or ship a release, dispatch `Release` with its
 defaults: build from `develop` (`base_branch=develop`), publish to `main`
@@ -30,10 +30,9 @@ CI/CD or build-pipeline changes — never by default and never as part of a
 requested release. Rerun `Release` with `set_version` pinned to the current
 version to resume a failed publish.
 
-The standalone `Deploy Docs` and `Deploy Viewer` workflows redeploy the
-individual web apps from `main`, and the standalone `Upload Models` workflow
-uploads the `models/` catalog to Vercel Blob from `develop`, all without
-running a release. `main` is publish-only; pushing `develop` runs tests but
+The standalone `Deploy Docs` workflow redeploys the docs site from `main`
+without running a release. The CAD Viewer is a local-filesystem app with no
+hosted deployment. `main` is publish-only; pushing `develop` runs tests but
 never publishes. See the Releases section in `CONTRIBUTING.md` for the full
 flow, CI/CD-testing and resume options, and local/manual fallbacks.
 
@@ -46,9 +45,7 @@ flow, CI/CD-testing and resume options, and local/manual fallbacks.
 - `packages/cadjs`: shared JS CAD/render/runtime code, UI-framework agnostic.
 - `packages/implicitjs`: standalone JS implicit CAD model, shader render,
   snapshot, mesh sampling, and export runtime.
-- `packages/cadpy`: shared Python STEP/GLB/topology artifact code.
-- `packages/cadpy_metadata`: dependency-free Python metadata helpers vendored
-  into generated URDF/SRDF/SDF skill runtimes.
+- `packages/cadgen`: shared Python STEP/GLB/topology artifact code.
 - `docs/`: documentation site.
 - `tests/`: root-owned test suites for skills, packages, viewer services, and
   repo-wide policy.
@@ -90,12 +87,17 @@ flow, CI/CD-testing and resume options, and local/manual fallbacks.
 - `packages/cadjs` must stay reusable/non-React; app UI and workflow state
   belong in `viewer/`.
 - `packages/implicitjs` must stay reusable/non-React and independent of
-  `packages/cadjs`; CAD Viewer and snapshot tools should consume its shared
-  render/export APIs instead of duplicating implicit CAD logic.
-- `packages/cadpy` owns reusable Python artifact generation; skills should use
+  `packages/cadjs` (`implicitjs` must never import `cadjs`). The dependency
+  flows one way: `cadjs` depends on `implicitjs` and re-exports its shared
+  render/export APIs under `cadjs/implicit/*`, so consumers (CAD Viewer,
+  snapshot tools) install and import `cadjs` alone rather than depending on
+  `implicitjs` directly or duplicating implicit CAD logic. Shared primitives
+  that both packages need live in `implicitjs` as the single source of truth
+  and are re-exported from `cadjs` (e.g. `cadjs/common/camera.js`).
+- `packages/cadgen` owns reusable Python artifact generation; skills should use
   bundled package code, not sibling skill imports.
-- Create lightweight shared Python packages under `packages/cadpy_*` when a
-  helper should not inherit heavier package dependencies.
+- Create lightweight shared Python packages under `packages/` when a helper
+  should not inherit heavier package dependencies.
 - Use path-targeted search, validation, and `git status`; avoid broad scans over
   generated CAD/LFS artifacts unless the task requires them.
 - Treat `plugins/cad/VERSION` as the canonical release version. Do not hand-edit
@@ -155,30 +157,48 @@ the development symlink layout afterward if you are continuing on `develop`.
 
 ## CAD Viewer
 
-When reviewing repo fixtures in CAD Viewer, point the Viewer at the repo
-`models/` directory with an absolute `?dir=` path; keep any permanent or
-generated CAD/robot-description files in `models/` so the viewer catalog and
-artifacts stay in one place.
+When reviewing repo fixtures, point the Viewer at the repo `models/` directory
+with an absolute `?dir=` path, and keep permanent or generated
+CAD/robot-description files in `models/` so the catalog and artifacts stay in one
+place. Every returned Viewer URL must include `?dir=<absolute-model-root>`
+(commonly `<repo>/models`), with `file=<path>` relative to `?dir=`. Do not rely
+on session-storage `?dir=` fallbacks, and do not stop another Viewer unless the
+user asks.
 
-Start or reuse the Viewer through the `cad-viewer` skill launcher and use the
-base URL it prints. The launcher owns port selection, reuses a compatible live
-Viewer for the same worktree/branch, and uses the source app in Vite dev mode
-when the skill viewer path is a development symlink.
+### Dev by default, prod only for e2e
 
-Run from `skills/cad-viewer`:
+Iterate with the **dev** server — Vite serves the client from source with HMR, so
+your `viewer/`, `packages/cadjs`, and `packages/implicitjs` edits show up live:
 
 ```bash
-npm --prefix scripts/viewer run agent:start -- --host 127.0.0.1 --shutdown-after 12h
+npm --prefix viewer run dev -- --host 127.0.0.1 --port <free-port>
+# then open http://127.0.0.1:<free-port>/?dir=<repo>/models&file=<path>
 ```
 
-Every returned Viewer URL must include `?dir=<absolute-model-root>`, commonly
-`<repo>/models`, and `file=<path>` values must be relative to `?dir=`. Do not
-manually choose or increment ports, do not rely on session-storage `?dir=`
-fallbacks, and do not stop an existing Viewer server unless the user asks.
+Use the **prod** path only for end-to-end tests against the shipped bundle, or
+when explicitly asked to test prod. It serves the built `dist/` via the Python
+backend (the `cad-viewer` skill's `start` command), so build first:
 
-Packaged Viewer runtime and handoff details belong in the `cad-viewer` skill
-instructions. Treat packaged Viewer checks as generated-output checks and use
-the master bundle wrapper unless you are debugging a lower-level script.
+```bash
+npm --prefix viewer run build
+npm --prefix viewer run start -- --host 127.0.0.1 --dir "<repo>/models" --port <free-port>
+```
+
+### One Viewer per worktree/branch
+
+A Viewer binds a single port, so give each worktree/branch its own instance on
+its own port — never assume `3245` is free or yours:
+
+- **Preferred:** start the `cad-viewer` preview from `.claude/launch.json` (it
+  runs the dev server with `autoPort`, so Claude assigns each worktree a free
+  port automatically). Use the port/URL it reports.
+- **Manual:** pass an explicit free `--port` to `dev`/`start` as above. `start`
+  defaults to `3245` and exits with a `--port <n>` hint if it is taken — pick a
+  new port rather than reusing another worktree's Viewer.
+
+Packaged Viewer runtime and handoff details live in the `cad-viewer` skill.
+Treat packaged Viewer checks as generated-output checks via the master bundle
+wrapper unless you are debugging a lower-level script.
 
 ## Git And LFS
 

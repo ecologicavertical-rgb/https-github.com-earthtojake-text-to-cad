@@ -4,7 +4,7 @@ Read this file when writing or repairing build123d Python source.
 
 ## Modeling objective
 
-Create a valid STEP-ready BREP model, not a visual mesh. Prefer closed solids, explicit labels, and stable parametric dimensions. Define `gen_step()` returning the STEP-ready shape or labeled compound; the CLI owns output paths (see `step-generation.md`).
+Create a valid STEP-ready BREP model, not a visual mesh. Prefer closed solids, explicit labels, and stable parametric dimensions. Define `gen_step()` returning the STEP-ready shape or labeled compound; the CLI owns output paths (see `step-generation.md`). Name a buildable entry generator `<name>.step.py` (the marker the viewer and build tools scan for); keep `<name>.py` for helper/library modules that are only imported, not built on their own (see "Entry generators are named `<name>.step.py`" in `step-generation.md`).
 
 ## Design strategy
 
@@ -108,17 +108,17 @@ For source operations, prefer robust selectors such as top/bottom by axis or pos
 For assemblies, keep this file focused on BREP modeling patterns and labels. Use `positioning.md` as the single source of truth for:
 
 - part-local coordinate conventions
-- when to use `cadpy.assembly.AssemblyHelper`, build123d joints, or explicit `Location` transforms
+- when to use `cadgen.assembly.AssemblyHelper`, build123d joints, or explicit `Location` transforms
 - `connect_to()` behavior
 - CLI `inspect align` as read-only selector-pair alignment validation
 - frame, measure, and positioning report expectations
 
 ## Labels and assemblies
 
-Label every exported part and assembly child with native build123d labels. Prefer concise intent labels through `cadpy.assembly` helpers:
+Label every exported part and assembly child with native build123d labels. Prefer concise intent labels through `cadgen.assembly` helpers:
 
 ```python
-from cadpy.assembly import AssemblyHelper, label_shape
+from cadgen.assembly import AssemblyHelper, label_shape
 
 asm = AssemblyHelper("electronics_enclosure")
 base = asm.add(make_base(), "base")

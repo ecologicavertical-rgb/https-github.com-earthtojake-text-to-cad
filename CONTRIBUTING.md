@@ -39,7 +39,7 @@ When running a tool manually, use that skill's interpreter:
 
 ```bash
 .venv/skills/cad/bin/python skills/cad/scripts/step --help
-.venv/skills/urdf/bin/python skills/urdf/scripts/urdf --help
+python3 skills/urdf/scripts/validate --help  # stdlib-only validator, no venv needed
 ```
 
 ## Link Skills Into Your Agent
@@ -211,6 +211,27 @@ The GitHub Release is published immediately by default; set `publish=false` to
 review it as a draft first. Treat generated outputs as CI products, not edit
 targets.
 
+The publish job also uploads `packages/cadgen` to
+[PyPI](https://pypi.org/project/cadgen/). The upload runs after the production
+bundle is validated but BEFORE `main` is pushed: production plugin bundles pin
+`cadgen==<version>` from PyPI (`scripts/bundle/bundle-plugin.sh` rewrites the
+requirement lines), so a failed PyPI upload must block the release rather than
+ship a `main` whose skill installs cannot resolve. The PyPI version always
+equals `plugins/cad/VERSION`; `sync-version.mjs` stamps
+`packages/cadgen/pyproject.toml` and the publish job refuses to upload on a
+mismatch. Uploads use `skip-existing`, so a rerun after a post-upload failure
+(for example a failed `main` push) is idempotent and resumes like any other
+failed publish. Local development keeps the editable symlinked installs.
+
+#### One-time PyPI setup
+
+The PyPI upload authenticates with [trusted
+publishing](https://docs.pypi.org/trusted-publishers/) (GitHub OIDC); no API
+token secret is stored. Before the first release that publishes to PyPI, add a
+trusted publisher for the `cadgen` project on PyPI (use "Add a pending
+publisher" if the project does not exist yet): repository
+`earthtojake/text-to-cad`, workflow `release.yml`, environment left blank.
+
 ### Testing CI/CD and build changes
 
 Use `target_branch=build-test` only when explicitly testing changes to the
@@ -227,28 +248,17 @@ tag exists — rerun `Release` with `set_version` pinned to the current version.
 When `develop` already contains that version, the workflow skips the release PR
 and proceeds straight to the publish jobs.
 
-### Redeploying the web apps
+### Redeploying the docs site
 
-The standalone `Deploy Docs` and `Deploy Viewer` workflows redeploy the
-individual web apps to Vercel production without running a release. They
-default to deploying `main` and expect a production-layout ref:
+The standalone `Deploy Docs` workflow redeploys the docs site to Vercel
+production without running a release. It defaults to deploying `main` and
+expects a production-layout ref:
 
 ```bash
 gh workflow run deploy-docs.yml -f ref=main
-gh workflow run deploy-viewer.yml -f ref=main
 ```
 
-### Uploading new models
-
-The standalone `Upload Models` workflow uploads the `models/` catalog and CAD
-Viewer assets to Vercel Blob without running a release or redeploying the
-viewer. It skips assets that already match the remote catalog and fetches only
-the missing Git LFS objects. Upload from a source ref — `main` does not
-contain `models/`:
-
-```bash
-gh workflow run upload-models.yml -f ref=develop
-```
+The CAD Viewer is a local-filesystem app and has no hosted deployment.
 
 ### Local and manual fallbacks
 

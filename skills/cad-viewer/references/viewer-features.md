@@ -9,7 +9,7 @@ Load this only when a task needs Viewer file-support details or UI control guida
 - `.dxf`: read-only flat-pattern viewing, plus plate thickness and bend direction/angle controls when bend preview data is available.
 - `.gcode`: diagnostic toolpath preview; shows layer-colored extrusion ribbons, optional travel moves, visible-layer and detail controls, feature markers, movement stats, bounds, and parser warnings. It does not reslice, simulate firmware, or replace G-code validation.
 - `.urdf`: robot link/mesh viewing with movable joint sliders, reset pose, and copied joint values.
-- `.srdf`: linked-URDF viewing with planning groups, group-state presets, joint controls, and optional MoveIt2 IK/planning controls.
+- `.srdf`: paired-URDF viewing with planning groups, group-state presets, joint controls, and optional MoveIt2 IK/planning controls.
 - `.sdf`: SDF model/world viewing with metadata, counts, warnings, and joint controls when available.
 
 ## Controls
@@ -19,4 +19,6 @@ Load this only when a task needs Viewer file-support details or UI control guida
 - Floating toolbar: `Select` copies STEP topology references, `Draw` opens annotation tools, `Select Pose` appears for robot target picking when available, `Open orbit preview` starts an auto-rotating preview, and the copy/download buttons capture screenshots.
 - Drawing tools: freehand, line, arrow, expand, rectangle, circle, fill, erase, undo, redo, and clear.
 - File sheet: open the right sheet for file-specific controls such as STEP tree/parameters, G-code layers/detail/travel, DXF thickness/bends, URDF/SRDF/SDF joints and metadata, plus display and appearance controls.
-- Display/appearance: use the file sheet and theme menu for solid/wireframe/x-ray modes, STEP clipping, an independent Explode toggle for animated vertical STEP disassembly, surface colors, edge visibility/detail, highlight styling, backdrop, floor/grid, lighting, theme presets, and color mode.
+- Display/appearance: use the file sheet and theme menu for solid/wireframe/x-ray modes, surface colors, edge visibility/detail, highlight styling, backdrop, floor/grid, lighting, theme presets, and color mode.
+- Clip: the STEP file sheet's dedicated "Clip" tab sections the model with an axis-aligned plane — X/Y/Z position sliders plus Flip and Reset.
+- Exploded view: the STEP file sheet's dedicated "Exploded" tab pulls an assembly apart — an Enable/Disable button (toggles the Amount scrub to/from zero), an Amount scrub, an Automatic/Custom layout switch, a Direction dropdown (Auto/X/Y/Z/Radial), Reverse, Spread, Detail, Order, and explode-line controls, where Custom lets you edit per-part moves.

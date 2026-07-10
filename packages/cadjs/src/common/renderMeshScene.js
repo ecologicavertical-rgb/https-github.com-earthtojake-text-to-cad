@@ -10,6 +10,7 @@ import {
   displayModeShowsEdges,
   displayModeShowsThroughEdges,
   CAMERA_PROJECTION,
+  normalizeDisplayEdgeSettings,
   normalizeDisplaySettings,
   normalizeCameraProjection,
   resolveDisplayEdgeSettings
@@ -34,9 +35,11 @@ import {
 import {
   applyExplodedViewProgress,
   clearExplodedViewRecords,
-  createExplodedViewRecordStates,
-  explodedViewBoundsFromStates
-} from "../lib/viewer/explodedView.js";
+  compileExplodedView,
+  explodedViewBounds,
+  normalizeExplodedViewDocument
+} from "../lib/viewer/explodedViewSteps.js";
+import { generateExplodedViewDocument } from "../lib/viewer/explodedView.js";
 import {
   addFloor as addSharedFloor,
   applyEnvironment as applySharedEnvironment,
@@ -651,9 +654,16 @@ export function renderJobContext(meshData, job = {}) {
   const sceneScale = resolveRenderSceneScale(job, meshData);
   const sourceKind = String(job.resolved?.kind || job.kind || meshData?.sourceFormat || "").trim().toLowerCase();
   const stepDisplayEnabled = sourceKind === "step" || sourceKind === "stp";
-  const displaySettings = stepDisplayEnabled
-    ? normalizeDisplaySettings(job.display)
-    : normalizeDisplaySettings({ projection: CAMERA_PROJECTION.PERSPECTIVE });
+  const displaySettings = normalizeDisplaySettings(stepDisplayEnabled ? job.display : undefined);
+  // Projection is a theme trait (Light/Dark are orthographic, stage themes
+  // perspective); an explicit job display projection still overrides it, and
+  // non-STEP sources keep their historical perspective framing.
+  const projection = normalizeCameraProjection(
+    job.display?.projection,
+    stepDisplayEnabled
+      ? normalizeCameraProjection(theme?.projection, CAMERA_PROJECTION.ORTHOGRAPHIC)
+      : CAMERA_PROJECTION.PERSPECTIVE
+  );
   const displayMode = displaySettings.mode;
   const bounds = meshData.bounds || boundsFromVertices(meshData.vertices || []);
   const outputs = toArray(job.outputs).length ? toArray(job.outputs) : [{ path: job.output || "", camera: job.camera || "iso" }];
@@ -669,7 +679,13 @@ export function renderJobContext(meshData, job = {}) {
     lighting: theme.lighting || null,
     renderScale: job.render?.renderScale ?? job.renderScale ?? DEFAULT_RENDER_SCALE
   });
-  const baseEdgeSettings = resolveDisplayEdgeSettings(displaySettings);
+  const displayEdgeSettings = resolveDisplayEdgeSettings(displaySettings);
+  // A theme that opts into its own outline (e.g. Terminal's neon-green
+  // linework) drives the edge appearance; other themes leave it to display.
+  const themeEdges = theme?.edges;
+  const baseEdgeSettings = themeEdges && themeEdges.enabled === true
+    ? normalizeDisplayEdgeSettings({ ...displayEdgeSettings, ...themeEdges })
+    : displayEdgeSettings;
   const edgeSettings = {
     ...baseEdgeSettings,
     enabled: displayModeForcesEdges(displayMode) ? true : baseEdgeSettings.enabled,
@@ -712,6 +728,7 @@ export function renderJobContext(meshData, job = {}) {
     sourceKind,
     stepDisplayEnabled,
     displaySettings,
+    projection,
     displayMode,
     wireframeMode,
     edgesVisible,
@@ -819,6 +836,21 @@ function displayRecordPartIds(displayRecords = []) {
   ));
 }
 
+// Resolve the exploded-view document for a render: explicit authored steps, or
+// steps generated on demand from the auto-explode hints when none were authored.
+function resolveExplodedViewDocument(THREEImpl, settings, displayRecords, bounds) {
+  const doc = normalizeExplodedViewDocument(settings);
+  if (doc.steps.length) {
+    return doc;
+  }
+  return generateExplodedViewDocument(THREEImpl, displayRecords, bounds, doc.auto, {
+    enabled: doc.enabled,
+    amount: doc.amount,
+    order: doc.order,
+    trails: doc.trails
+  });
+}
+
 function applyViewportExplodedView(viewport, bounds) {
   const { context, model, THREE: RuntimeTHREE } = viewport;
   const settings = context.displaySettings?.exploded;
@@ -834,24 +866,19 @@ function applyViewportExplodedView(viewport, bounds) {
     resetExplodedView();
     return bounds;
   }
-  const states = createExplodedViewRecordStates(
-    THREEImpl,
-    model.displayRecords,
-    bounds,
-    settings
-  );
-  if (!states.length) {
+  const doc = resolveExplodedViewDocument(THREEImpl, settings, model.displayRecords, bounds);
+  const compiled = compileExplodedView(THREEImpl, doc, model.displayRecords, bounds);
+  if (!compiled.entries.length) {
     resetExplodedView();
     return bounds;
   }
-  applyExplodedViewProgress(THREEImpl, states, 1);
+  const amount = clamp(Number(doc.amount), 0, 1);
+  applyExplodedViewProgress(THREEImpl, compiled, amount);
   for (const record of model.displayRecords) {
     applyDisplayRecordTransform(THREEImpl, record);
   }
   model.root?.updateMatrixWorld?.(true);
-  return settings.autoFrame === false
-    ? bounds
-    : explodedViewBoundsFromStates(THREEImpl, states, bounds, 1);
+  return explodedViewBounds(THREEImpl, compiled, bounds, amount);
 }
 
 function syncViewportTopologyDisplayEdges(viewport) {
@@ -994,7 +1021,7 @@ export async function captureModel(viewport, captureOptions = {}) {
     syncScreenSpaceLineMaterialResolution(viewport.model.runtime.screenSpaceLineMaterials, width, height);
     const cameraSpec = output.camera || job.camera || "iso";
     const displayProjection = normalizeCameraProjection(
-      context.displaySettings?.projection,
+      context.projection,
       CAMERA_PROJECTION.ORTHOGRAPHIC
     );
     const usePerspectiveCamera = displayProjection === CAMERA_PROJECTION.PERSPECTIVE ||

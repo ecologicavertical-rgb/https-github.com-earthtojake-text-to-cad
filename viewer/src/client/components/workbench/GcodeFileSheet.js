@@ -1,16 +1,12 @@
 import FileSheet, {
   FILE_SHEET_FIELD_LABEL_CLASSES,
   FILE_SHEET_PRECISION_SLIDER_CLASSES,
-  FileSheetSection,
   FileSheetSliderField,
   FileSheetSubsection,
   FileSheetToggleRow,
   parseFileSheetNumberInput
 } from "./FileSheet";
-import FileMetadataSection from "./FileMetadataSection";
-import {
-  Accordion
-} from "../ui/accordion";
+import FileSheetTabbedSurface from "./FileSheetTabbedSurface";
 import { Badge } from "../ui/badge";
 import { Slider } from "../ui/slider";
 import {
@@ -18,7 +14,7 @@ import {
   GCODE_PREVIEW_DETAIL_MAX,
   GCODE_PREVIEW_DETAIL_MIN
 } from "cadjs/lib/gcode/buildPreviewMesh";
-import FileStatusSection from "./FileStatusSection";
+import { buildFileStatusTab } from "./FileStatusSection";
 const fieldLabelClasses = FILE_SHEET_FIELD_LABEL_CLASSES;
 const compactNumberBadgeClasses = "h-4 rounded-sm px-1.5 py-0 text-[10px] font-medium leading-none";
 
@@ -127,7 +123,7 @@ function GcodeValueField({ label, value, mono = false }) {
     <div className="block min-w-0">
       <span className={fieldLabelClasses}>{label}</span>
       <div
-        className={`mt-1 min-h-7 truncate rounded-md border border-border/70 bg-muted/25 px-2 py-1.5 text-[11px] font-medium leading-4 text-foreground ${mono ? "font-mono" : ""}`}
+        className={`mt-1 min-h-7 truncate rounded-md border border-border/70 bg-muted/25 px-2 py-1 text-[11px] font-medium leading-4 text-foreground ${mono ? "font-mono" : ""}`}
         title={displayValue}
       >
         {displayValue}
@@ -160,7 +156,7 @@ export default function GcodeFileSheet({
   onOpenFileAsset,
   suppressDynamicMetadataStatus = false,
   statusItems = [],
-  themeSections = null,
+  themeTabs = [],
   openSectionIds = [],
   onOpenSectionIdsChange
 }) {
@@ -196,30 +192,18 @@ export default function GcodeFileSheet({
   const hasGcodeData = Boolean(gcodeData);
   const visibleLayers = visibleLayerText(layerCount, safeMaxLayer);
 
-  return (
-    <FileSheet
-      open={open}
-      title="G-code"
-      isDesktop={isDesktop}
-      width={width}
-      onOpenChange={onOpenChange}
-      onStartResize={onStartResize}
-    >
-      <Accordion
-        type="multiple"
-        value={openSectionIds}
-        onValueChange={onOpenSectionIdsChange}
-        className="text-sm"
-      >
-        <FileStatusSection items={statusItems} />
-
-        <FileSheetSection value="toolpath" title="Toolpath">
+  const sections = [
+    buildFileStatusTab(statusItems),
+    {
+      id: "toolpath",
+      title: "Toolpath",
+      content: (
             <div>
               {!hasGcodeData ? (
-                <p className="px-3 py-2 text-xs text-muted-foreground">Loading G-code...</p>
+                <p className="px-2 py-1 text-xs text-muted-foreground">Loading G-code...</p>
               ) : null}
 
-              <FileSheetSubsection title="Summary" contentClassName="px-3">
+              <FileSheetSubsection title="Summary" contentClassName="px-2">
                 <div className="flex flex-wrap gap-1.5">
                   <Badge variant="secondary" className="font-normal">
                     {formatCount(layerCount)} layer{layerCount === 1 ? "" : "s"}
@@ -323,12 +307,12 @@ export default function GcodeFileSheet({
                 />
               </FileSheetSubsection>
             </div>
-        </FileSheetSection>
-
-        <FileSheetSection
-          value="features"
-          title={(
-            <span className="flex min-w-0 items-center gap-2">
+      )
+    },
+    {
+      id: "features",
+      title: (
+            <span className="flex min-w-0 items-center gap-1.5">
               <span>Features</span>
               {features.length ? (
                 <Badge variant="outline" className={compactNumberBadgeClasses}>{features.length}</Badge>
@@ -337,9 +321,9 @@ export default function GcodeFileSheet({
                 <Badge variant="outline" className="font-normal">Supports</Badge>
               ) : null}
             </span>
-          )}
-        >
-            <div className="space-y-2 px-3 py-2.5">
+      ),
+      content: (
+            <div className="space-y-2 px-2 py-2">
               {!features.length ? (
                 <p className="text-xs leading-5 text-muted-foreground">
                   No slicer feature annotations found. The preview can still show layers, extrusion paths, and travel moves.
@@ -370,7 +354,7 @@ export default function GcodeFileSheet({
                       return (
                         <li
                           key={feature?.id || feature?.label}
-                          className="min-w-0 px-2.5 py-1.5"
+                          className="min-w-0 px-2 py-1"
                           title={rawLabels}
                         >
                           <div className="flex items-center gap-2">
@@ -391,10 +375,13 @@ export default function GcodeFileSheet({
                 </>
               )}
             </div>
-        </FileSheetSection>
-
-        <FileSheetSection value="stats" title="Stats">
-            <div className="grid grid-cols-2 gap-2 px-3 py-3">
+      )
+    },
+    {
+      id: "stats",
+      title: "Stats",
+      content: (
+            <div className="grid grid-cols-2 gap-2 px-2 py-2">
               <GcodeValueField label="Extrusion" value={formatDistance(stats.extrusionMm, 1)} />
               <GcodeValueField label="Path length" value={formatDistance(stats.pathMm, 1)} />
               <GcodeValueField label="Retracts" value={formatCount(stats.retractMoves)} />
@@ -402,27 +389,38 @@ export default function GcodeFileSheet({
               <GcodeValueField label="Move commands" value={formatCommandCount(stats.movementCommands)} />
               <GcodeValueField label="Prime moves" value={formatCount(stats.primeMoves)} />
             </div>
-        </FileSheetSection>
-
-        <FileSheetSection value="bounds" title="Bounds">
-            <div className="grid grid-cols-1 gap-2 px-3 py-3">
+      )
+    },
+    {
+      id: "bounds",
+      title: "Bounds",
+      content: (
+            <div className="grid grid-cols-1 gap-2 px-2 py-2">
               <GcodeValueField label="X" value={boundsAxisText(gcodeData?.bounds, 0, 1)} mono />
               <GcodeValueField label="Y" value={boundsAxisText(gcodeData?.bounds, 1, 1)} mono />
               <GcodeValueField label="Z" value={boundsAxisText(gcodeData?.bounds, 2, 2)} mono />
             </div>
-        </FileSheetSection>
+      )
+    },
+    ...themeTabs
+  ];
 
-        {themeSections}
-        <FileMetadataSection
-          entry={selectedEntry}
-          fileDownloadAvailable={fileDownloadAvailable}
-          viewerServerInfo={viewerServerInfo}
-          localFileOpenAvailable={localFileOpenAvailable}
-          fileAccessBusyKey={fileAccessBusyKey}
-          onOpenFileAsset={onOpenFileAsset}
-          suppressDynamicStatus={suppressDynamicMetadataStatus}
-        />
-      </Accordion>
+  return (
+    <FileSheet
+      open={open}
+      title="G-code"
+      isDesktop={isDesktop}
+      width={width}
+      onOpenChange={onOpenChange}
+      onStartResize={onStartResize}
+      scrollBody={false}
+    >
+      <FileSheetTabbedSurface
+        kind="gcode"
+        sections={sections}
+        openSectionIds={openSectionIds}
+        onOpenSectionIdsChange={onOpenSectionIdsChange}
+      />
     </FileSheet>
   );
 }

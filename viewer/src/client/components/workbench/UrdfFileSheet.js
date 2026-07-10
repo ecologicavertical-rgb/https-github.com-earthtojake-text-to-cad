@@ -1,9 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { Copy, RotateCcw } from "lucide-react";
 import { cn } from "@/ui/utils";
-import {
-  Accordion
-} from "../ui/accordion";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import {
@@ -20,13 +17,12 @@ import FileSheet, {
   FILE_SHEET_FIELD_LABEL_CLASSES,
   FILE_SHEET_PRECISION_SLIDER_CLASSES,
   FileSheetControlRow,
-  FileSheetSection,
   FileSheetSliderField,
   FileSheetSubsection,
   parseFileSheetNumberInput
 } from "./FileSheet";
-import FileMetadataSection from "./FileMetadataSection";
-import FileStatusSection from "./FileStatusSection";
+import FileSheetTabbedSurface from "./FileSheetTabbedSurface";
+import { buildFileStatusTab } from "./FileStatusSection";
 
 const fieldLabelClasses = FILE_SHEET_FIELD_LABEL_CLASSES;
 const compactInputClasses = FILE_SHEET_COMPACT_INPUT_CLASSES;
@@ -273,7 +269,7 @@ function SdfValueField({ label, value }) {
     <div className="block min-w-0">
       <span className={fieldLabelClasses}>{label}</span>
       <div
-        className="mt-1 min-h-7 truncate rounded-md border border-border/70 bg-muted/25 px-2 py-1.5 text-[11px] font-medium leading-4 text-foreground"
+        className="mt-1 min-h-7 truncate rounded-md border border-border/70 bg-muted/25 px-2 py-1 text-[11px] font-medium leading-4 text-foreground"
         title={displayValue}
       >
         {displayValue}
@@ -300,7 +296,7 @@ function SdfMetadataList({ title, items, fields }) {
     return null;
   }
   return (
-    <div className="space-y-1.5 rounded-md border border-border/80 bg-background/40 p-3">
+    <div className="space-y-1.5 rounded-md border border-border/80 bg-background/40 p-2">
       <span className={fieldLabelClasses}>{title}</span>
       <div className="space-y-1">
         {records.slice(0, 5).map((record, index) => (
@@ -348,7 +344,7 @@ export default function UrdfFileSheet({
   onOpenFileAsset,
   suppressDynamicMetadataStatus = false,
   statusItems = [],
-  themeSections = null,
+  themeTabs = [],
   openSectionIds = [],
   onOpenSectionIdsChange
 }) {
@@ -395,26 +391,14 @@ export default function UrdfFileSheet({
   const activeGroupState = groupStatePresets.find((state) => String(state?.id || "").trim() === activeGroupStateValue);
   const activeGroupStateLabel = activeGroupStateValue === "__custom__" ? "custom" : String(activeGroupState?.label || activeGroupState?.name || activeGroupStateValue);
 
-  return (
-    <FileSheet
-      open={open}
-      title={title}
-      isDesktop={isDesktop}
-      width={width}
-      onOpenChange={onOpenChange}
-      onStartResize={onStartResize}
-    >
-      <Accordion
-        type="multiple"
-        value={openSectionIds}
-        onValueChange={onOpenSectionIdsChange}
-      >
-        <FileStatusSection items={statusItems} />
-
-        {isSdf ? (
-          <FileSheetSection value="sdf" title="SDF">
+  const sections = [
+    buildFileStatusTab(statusItems),
+    isSdf ? {
+      id: "sdf",
+      title: "SDF",
+      content: (
               <div>
-                <FileSheetSubsection title="Document" contentClassName="px-3">
+                <FileSheetSubsection title="Document" contentClassName="px-2">
                 <div className="grid grid-cols-2 gap-2">
                   <SdfValueField label="Version" value={String(sdfInfo.version || "unknown")} />
                   <SdfValueField label="Document" value={String(sdfInfo.documentKind || "model")} />
@@ -427,7 +411,7 @@ export default function UrdfFileSheet({
                 </div>
                 </FileSheetSubsection>
 
-                <FileSheetSubsection title="Counts" contentClassName="px-3">
+                <FileSheetSubsection title="Counts" contentClassName="px-2">
                 <div className="grid grid-cols-3 gap-2">
                   <SdfValueField label="Links" value={String(sdfInfo.linkCount ?? movableJoints.length)} />
                   <SdfValueField label="Joints" value={String(sdfInfo.jointCount ?? joints?.length ?? 0)} />
@@ -443,7 +427,7 @@ export default function UrdfFileSheet({
                 </FileSheetSubsection>
 
                 {hasSdfMetadata ? (
-                  <FileSheetSubsection title="Metadata" contentClassName="px-3">
+                  <FileSheetSubsection title="Metadata" contentClassName="px-2">
                     <SdfMetadataList title="Includes" items={sdfIncludes} fields={["name", "uri"]} />
                     <SdfMetadataList title="Plugins" items={sdfPlugins} fields={["name", "filename"]} />
                     <SdfMetadataList title="Sensors" items={sdfSensors} fields={["name", "type"]} />
@@ -452,10 +436,12 @@ export default function UrdfFileSheet({
                   </FileSheetSubsection>
                 ) : null}
               </div>
-          </FileSheetSection>
-        ) : null}
-        {motionEnabled ? (
-          <FileSheetSection value="motion" title="MoveIt2">
+      )
+    } : null,
+    motionEnabled ? {
+      id: "motion",
+      title: "MoveIt2",
+      content: (
               <div>
                 <FileSheetSubsection title="Status">
                 <FileSheetControlRow>
@@ -752,11 +738,13 @@ export default function UrdfFileSheet({
                 </FileSheetControlRow>
                 </FileSheetSubsection>
               </div>
-          </FileSheetSection>
-        ) : null}
-        {showJoints ? (
-        <FileSheetSection value="joints" title="Joints">
-            {movableJoints.length ? (
+      )
+    } : null,
+    showJoints ? {
+      id: "joints",
+      title: "Joints",
+      content: (
+            movableJoints.length ? (
               <>
                 <FileSheetSubsection title="Controls">
                   {groupStatePresets.length ? (
@@ -829,21 +817,29 @@ export default function UrdfFileSheet({
                 </FileSheetSubsection>
               </>
             ) : (
-              <p className="px-3 py-2 text-xs text-muted-foreground">No movable joints are available.</p>
-            )}
-        </FileSheetSection>
-        ) : null}
-        {themeSections}
-        <FileMetadataSection
-          entry={selectedEntry}
-          fileDownloadAvailable={fileDownloadAvailable}
-          viewerServerInfo={viewerServerInfo}
-          localFileOpenAvailable={localFileOpenAvailable}
-          fileAccessBusyKey={fileAccessBusyKey}
-          onOpenFileAsset={onOpenFileAsset}
-          suppressDynamicStatus={suppressDynamicMetadataStatus}
-        />
-      </Accordion>
+              <p className="px-2 py-1 text-xs text-muted-foreground">No movable joints are available.</p>
+            )
+      )
+    } : null,
+    ...themeTabs
+  ];
+
+  return (
+    <FileSheet
+      open={open}
+      title={title}
+      isDesktop={isDesktop}
+      width={width}
+      onOpenChange={onOpenChange}
+      onStartResize={onStartResize}
+      scrollBody={false}
+    >
+      <FileSheetTabbedSurface
+        kind={isSdf ? "sdf" : (sourceFormat || "urdf")}
+        sections={sections}
+        openSectionIds={openSectionIds}
+        onOpenSectionIdsChange={onOpenSectionIdsChange}
+      />
     </FileSheet>
   );
 }

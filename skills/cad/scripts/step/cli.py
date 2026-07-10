@@ -3,18 +3,18 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 
-from cadpy.catalog import StepImportOptions
-from cadpy.metadata import normalize_mesh_numeric
+from cadgen.catalog import StepImportOptions
+from cadgen.metadata import normalize_mesh_numeric
 
 
 def generate_step_targets(*args, **kwargs):
-    from cadpy.generation import generate_step_targets as generate
+    from cadgen.generation import generate_step_targets as generate
 
     return generate(*args, **kwargs)
 
 
 def targets_include_output_pairs(targets) -> bool:
-    from cadpy.generation import targets_include_output_pairs as includes_pairs
+    from cadgen.generation import targets_include_output_pairs as includes_pairs
 
     return includes_pairs(targets)
 
@@ -61,9 +61,12 @@ def _add_step_arguments(parser: argparse.ArgumentParser) -> None:
         help="Export a native Y-up GLB sidecar to this relative .glb path.",
     )
     parser.add_argument(
-        "--skip-step-write",
-        action="store_true",
-        help="For Python gen_step() targets, generate the hidden GLB/topology artifact without writing STEP.",
+        "--step",
+        metavar="OUTPUT",
+        help=(
+            "Export a text STEP file to this relative .step path. gen_step() builds GLB "
+            "render artifacts by default; STEP is written only on demand via this option."
+        ),
     )
     parser.add_argument(
         "--force",
@@ -92,6 +95,7 @@ def _step_import_options_from_args(args: argparse.Namespace, *, parser: argparse
         stl=args.stl,
         three_mf=args.three_mf,
         glb=args.glb,
+        step=args.step,
         mesh_tolerance=_normalize_cli_numeric(
             args.mesh_tolerance,
             field_name="mesh_tolerance",
@@ -127,7 +131,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         direct_step_kind=args.kind,
         step_options=_step_import_options_from_args(args, parser=parser),
         output=args.output,
-        skip_step_write=bool(args.skip_step_write),
         force=bool(args.force),
         verbose=bool(args.verbose),
     )

@@ -25,18 +25,18 @@ const FILE_SHEET_CONTROL_TEXT_CLASSES = [
   "[&_[data-slot=color-picker-trigger]]:!text-[11px]"
 ].join(" ");
 
-export const FILE_SHEET_SECTION_TRIGGER_CLASSES = "px-3 py-2 text-sm font-normal text-sidebar-foreground/90";
-export const FILE_SHEET_SECTION_CONTENT_CLASSES = "py-1";
-export const FILE_SHEET_CONTROL_ROW_CLASSES = "space-y-1 px-3 py-0.5";
+export const FILE_SHEET_SECTION_TRIGGER_CLASSES = "px-2 py-2 text-sm font-normal text-sidebar-foreground/90";
+export const FILE_SHEET_SECTION_CONTENT_CLASSES = "py-2";
+export const FILE_SHEET_CONTROL_ROW_CLASSES = "space-y-1 px-2 py-1";
 export const FILE_SHEET_ROW_STACK_CLASSES = "space-y-2";
-export const FILE_SHEET_SECTION_BODY_CLASSES = `${FILE_SHEET_ROW_STACK_CLASSES} py-3`;
-export const FILE_SHEET_SLIDER_FIELD_CLASSES = "space-y-1 px-3 py-0.5";
-export const FILE_SHEET_INLINE_CONTROL_ROW_CLASSES = "px-3 py-0.5";
+export const FILE_SHEET_SECTION_BODY_CLASSES = `${FILE_SHEET_ROW_STACK_CLASSES} py-2`;
+export const FILE_SHEET_SLIDER_FIELD_CLASSES = "space-y-1 px-2 py-1";
+export const FILE_SHEET_INLINE_CONTROL_ROW_CLASSES = "px-2 py-1";
 export const FILE_SHEET_FIELD_LABEL_CLASSES = "block min-w-0 truncate text-[11px] font-medium leading-4 text-muted-foreground";
-export const FILE_SHEET_SUBSUBSECTION_HEADER_CLASSES = "px-3 py-1 text-[11px] font-normal leading-4 text-sidebar-foreground";
+export const FILE_SHEET_SUBSUBSECTION_HEADER_CLASSES = "px-2 py-1 text-[11px] font-normal leading-4 text-sidebar-foreground";
 export const FILE_SHEET_VALUE_BADGE_CLASSES = "shrink-0 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none tabular-nums text-muted-foreground";
 export const FILE_SHEET_VALUE_BADGE_INPUT_CLASSES = [
-  "h-7 w-20 shrink-0 rounded-md border border-input bg-transparent px-1.5 py-1 text-right text-[11px] font-medium leading-none tabular-nums text-foreground shadow-xs outline-none",
+  "h-7 w-20 shrink-0 rounded-md border border-input bg-transparent px-2 py-1 text-right text-[11px] font-medium leading-none tabular-nums text-foreground shadow-xs outline-none",
   "m-0 box-border min-w-0 appearance-none transition-[color,box-shadow,border-color] placeholder:text-muted-foreground",
   "focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50 dark:bg-input/30"
 ].join(" ");
@@ -124,8 +124,8 @@ export function FileSheetSubsection({
         className
       )}
     >
-      <div className="cad-sheet-subsection-separator mx-3 mb-2 h-px bg-border/60" />
-      <div className="flex min-w-0 items-center justify-between gap-2 px-3 pb-1 text-[12px] font-normal leading-5 text-sidebar-foreground/80">
+      <div className="cad-sheet-subsection-separator mx-2 mb-2 h-px bg-border/60" />
+      <div className="flex min-w-0 items-center justify-between gap-2 px-2 pb-1 text-[12px] font-normal leading-5 text-sidebar-foreground/80">
         <span className="min-w-0 truncate">{title}</span>
         {trailing ? <span className="shrink-0">{trailing}</span> : null}
       </div>
@@ -389,7 +389,7 @@ export function FileSheetInlineControlRow({
       data-file-sheet-control-row=""
       data-file-sheet-row-kind="inline"
     >
-      <div className="flex min-h-7 max-w-full items-center justify-between gap-3">
+      <div className="flex min-h-7 max-w-full items-center justify-between gap-2">
         <span className={cn(FILE_SHEET_FIELD_LABEL_CLASSES, labelClassName)}>{label}</span>
         <span className="shrink-0">{children}</span>
       </div>
@@ -462,6 +462,7 @@ export default function FileSheet({
   onOpenChange,
   onStartResize,
   bodyClassName,
+  scrollBody = true,
   children
 }) {
   const desktopWidth = `min(${normalizeFileSheetWidth(width)}px, ${DESKTOP_FILE_SHEET_MAX_WIDTH})`;
@@ -476,7 +477,7 @@ export default function FileSheet({
       width: MOBILE_FILE_SHEET_WIDTH,
       maxWidth: DESKTOP_FILE_SHEET_MAX_WIDTH
     };
-  const sheetBody = (
+  const sheetBody = scrollBody ? (
     <ScrollArea
       className={cn("min-h-0 flex-1", FILE_SHEET_CONTROL_TEXT_CLASSES, bodyClassName)}
       type="auto"
@@ -484,6 +485,10 @@ export default function FileSheet({
     >
       {children}
     </ScrollArea>
+  ) : (
+    <div className={cn("flex min-h-0 flex-1 flex-col", FILE_SHEET_CONTROL_TEXT_CLASSES, bodyClassName)}>
+      {children}
+    </div>
   );
 
   if (!isDesktop) {
@@ -529,7 +534,7 @@ export default function FileSheet({
           onPointerDown={onStartResize}
           className="group/file-sheet-resize absolute inset-y-0 -left-1.5 z-30 flex h-auto w-3 cursor-col-resize touch-none items-stretch justify-center rounded-none px-0 py-0 hover:bg-transparent"
         >
-          <span className="my-2 w-px rounded-full bg-transparent transition-colors group-hover/file-sheet-resize:bg-sidebar-border group-focus-visible/file-sheet-resize:bg-ring" />
+          <span className="w-px bg-transparent transition-colors group-hover/file-sheet-resize:bg-ring group-focus-visible/file-sheet-resize:bg-ring" />
         </button>
       ) : null}
       {sheetBody}

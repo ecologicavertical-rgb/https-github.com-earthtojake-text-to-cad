@@ -178,9 +178,8 @@ test("entryIconStatus marks buildable STEP artifacts as generating in production
   assert.deepEqual(
     entryIconStatus(entry, {
       sourceFormat: "step",
-      entryKey: "benchmarks/bracket.step",
       hasMesh: false,
-      activeGenerationFiles: ["benchmarks/.bracket.step.glb"],
+      activeStepArtifactGenerationFiles: ["benchmarks/bracket.step"],
       stepArtifactGenerationAvailable: false
     }),
     {
@@ -260,7 +259,8 @@ test("entryIconStatus marks buildable STEP artifacts as generating in production
       artifactGenerating: false,
       artifactStale: false,
       artifactWarning: false,
-      loading: true,
+      // An un-built / not-yet-loaded entry is no longer shown as "loading" in the static file list.
+      loading: false,
       pending: true,
       sourceFormat: "gcode",
       statusLabel: "pending"
@@ -418,19 +418,18 @@ test("entryIconStatus treats active generator runs as loading and suppresses art
   assert.deepEqual(
     entryIconStatus(entry, {
       sourceFormat: "step",
-      entryKey: "robots/tom/tom.step",
       hasMesh: false,
-      activeGenerationFiles: ["robots/tom/tom.step"]
+      activeStepArtifactGenerationFiles: ["robots/tom/tom.step"]
     }),
     {
       artifactBuildable: true,
-      artifactGenerating: false,
+      artifactGenerating: true,
       artifactStale: true,
       artifactWarning: false,
       loading: true,
       pending: true,
       sourceFormat: "step",
-      statusLabel: "generating"
+      statusLabel: "generating artifact"
     }
   );
 
@@ -439,9 +438,8 @@ test("entryIconStatus treats active generator runs as loading and suppresses art
       sourceFormat: "step",
       status: entryIconStatus(entry, {
         sourceFormat: "step",
-        entryKey: "robots/tom/tom.step",
         hasMesh: false,
-        activeGenerationFiles: ["robots/tom/tom.step"]
+        activeStepArtifactGenerationFiles: ["robots/tom/tom.step"]
       })
     }),
     ENTRY_ICON_KIND.LOADING
@@ -650,6 +648,29 @@ test("filenameLabelForEntry shows canonical step, stl, 3mf, glb, gcode, dxf, urd
       source: { format: "gcode", path: "toolpaths/bracket.gcode" }
     }),
     "bracket.gcode"
+  );
+});
+
+test("filenameLabelForEntry surfaces Python-generated STEP models as .step.py", () => {
+  // A gen_step Python model has no committed STEP (logical `<stem>.step`, real source `<stem>.py`);
+  // show it as `<stem>.step.py` so the explorer distinguishes generators from static STEP files.
+  assert.equal(
+    filenameLabelForEntry({
+      file: "simple/spur_gear_blank.step",
+      kind: "part",
+      sourceKind: "python",
+      sourcePath: "simple/spur_gear_blank.py"
+    }),
+    "spur_gear_blank.step.py"
+  );
+  // A committed STEP (sourceKind step) keeps the plain `.step` label.
+  assert.equal(
+    filenameLabelForEntry({
+      file: "imports/widget.step",
+      kind: "part",
+      sourceKind: "step"
+    }),
+    "widget.step"
   );
 });
 
@@ -1124,8 +1145,8 @@ test("theme URL param is ignored in favor of stored theme state", () => {
   try {
     assert.equal(writeThemeSettings(cloneThemePresetSettings("workbench")), true);
     assert.deepEqual(readThemeSettingsState(), {
-      presetId: "workbench",
-      settings: cloneThemePresetSettings("workbench")
+      presetId: "workbench-light",
+      settings: cloneThemePresetSettings("workbench-light")
     });
   } finally {
     if (originalWindow === undefined) {
@@ -1150,12 +1171,12 @@ test("appearance URL param overrides stored theme state without mutating persist
     const storedTheme = JSON.parse(globalThis.window.localStorage.getItem(THEME_STORAGE_KEY));
     assert.equal(storedTheme.activeThemeId, "blue");
     assert.deepEqual(readThemeSettingsStateFromAppearanceQuery(), {
-      presetId: "workbench",
-      settings: cloneThemePresetSettings("workbench")
+      presetId: "workbench-light",
+      settings: cloneThemePresetSettings("workbench-light")
     });
     assert.deepEqual(readThemeSettingsState(), {
-      presetId: "workbench",
-      settings: cloneThemePresetSettings("workbench")
+      presetId: "workbench-light",
+      settings: cloneThemePresetSettings("workbench-light")
     });
     assert.equal(
       JSON.parse(globalThis.window.localStorage.getItem(THEME_STORAGE_KEY)).activeThemeId,
@@ -1197,9 +1218,9 @@ test("theme persistence ignores stale stored built-in workbench snapshots", () =
     );
 
     const state = readThemeSettingsState();
-    const availableWorkbenchPresets = readCustomThemePresets().filter((preset) => preset.id === "workbench");
-    assert.equal(state.presetId, "workbench");
-    assert.deepEqual(state.settings, cloneThemePresetSettings("workbench"));
+    const availableWorkbenchPresets = readCustomThemePresets().filter((preset) => preset.id === "workbench-light");
+    assert.equal(state.presetId, "workbench-light");
+    assert.deepEqual(state.settings, cloneThemePresetSettings("workbench-light"));
     assert.equal(availableWorkbenchPresets.length, 1);
     assert.deepEqual(availableWorkbenchPresets[0].settings, cloneThemePresetSettings("workbench"));
   } finally {
@@ -1220,8 +1241,8 @@ test("theme default stays on workbench under system dark mode", () => {
 
   try {
     assert.deepEqual(readThemeSettingsState(), {
-      presetId: "workbench",
-      settings: cloneThemePresetSettings("workbench")
+      presetId: "workbench-light",
+      settings: cloneThemePresetSettings("workbench-light")
     });
   } finally {
     if (originalWindow === undefined) {
@@ -1335,8 +1356,8 @@ test("theme persistence ignores legacy stored theme state", () => {
     );
 
     assert.deepEqual(readThemeSettingsState(), {
-      presetId: "workbench",
-      settings: cloneThemePresetSettings("workbench")
+      presetId: "workbench-light",
+      settings: cloneThemePresetSettings("workbench-light")
     });
   } finally {
     if (originalWindow === undefined) {
@@ -1375,12 +1396,12 @@ test("theme persistence ignores previous theme library versions", () => {
       })
     );
 
-    const availableWorkbenchPresets = readCustomThemePresets().filter((preset) => preset.id === "workbench");
+    const availableWorkbenchPresets = readCustomThemePresets().filter((preset) => preset.id === "workbench-light");
     assert.equal(availableWorkbenchPresets.length, 1);
     assert.deepEqual(availableWorkbenchPresets[0].settings, cloneThemePresetSettings("workbench"));
     assert.deepEqual(readThemeSettingsState(), {
-      presetId: "workbench",
-      settings: cloneThemePresetSettings("workbench")
+      presetId: "workbench-light",
+      settings: cloneThemePresetSettings("workbench-light")
     });
   } finally {
     if (originalWindow === undefined) {
@@ -1421,8 +1442,8 @@ test("theme persistence ignores stored themes with removed source presets", () =
 
     assert.equal(readCustomThemePresets().some((preset) => preset.id === "custom:retired-shop"), false);
     assert.deepEqual(readThemeSettingsState(), {
-      presetId: "workbench",
-      settings: cloneThemePresetSettings("workbench")
+      presetId: "workbench-light",
+      settings: cloneThemePresetSettings("workbench-light")
     });
   } finally {
     if (originalWindow === undefined) {
@@ -1549,11 +1570,11 @@ test("themes can be deleted from local storage while at least one remains", () =
     assert.equal(storedTheme.activeThemeId, "");
     assert.equal(storedTheme.themes.some((preset) => preset.id === shopPreset.id), true);
     assert.deepEqual(readThemeSettingsState(readCustomThemePresets()), {
-      presetId: "workbench",
-      settings: cloneThemePresetSettings("workbench")
+      presetId: "workbench-light",
+      settings: cloneThemePresetSettings("workbench-light")
     });
-    assert.equal(deleteCustomThemePreset("workbench"), false);
-    assert.equal(readCustomThemePresets().some((preset) => preset.id === "workbench"), true);
+    assert.equal(deleteCustomThemePreset("workbench-light"), false);
+    assert.equal(readCustomThemePresets().some((preset) => preset.id === "workbench-light"), true);
   } finally {
     if (originalWindow === undefined) {
       delete globalThis.window;

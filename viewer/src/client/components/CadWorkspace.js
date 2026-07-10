@@ -8,8 +8,10 @@ import DxfFileSheet from "./workbench/DxfFileSheet";
 import GcodeFileSheet from "./workbench/GcodeFileSheet";
 import FileViewerSidebar from "./workbench/FileViewerSidebar";
 import {
-  DisplaySettingsSection,
-  ThemeSettingsSections
+  AppearanceEditorPanel,
+  buildClipSettingsTab,
+  buildDisplaySettingsTab,
+  buildExplodedSettingsTab
 } from "./workbench/ThemeSettingsPopover";
 import MeshFileSheet from "./workbench/MeshFileSheet";
 import ImplicitFileSheet from "./workbench/ImplicitFileSheet";
@@ -33,20 +35,18 @@ import { useCadWorkspaceShortcuts } from "./workbench/hooks/useCadWorkspaceShort
 import {
   applyColorSchemeToDocument,
   DARK_COLOR_SCHEME_ID,
-  normalizeColorSchemeId,
-  readColorSchemePreference,
-  resolveColorSchemeMode,
-  writeColorSchemePreference
+  LIGHT_COLOR_SCHEME_ID
 } from "@/ui/colorScheme";
 import {
   inferThemeSettingsSceneTone,
   normalizeThemeSettings,
-  resolveThemeSettingsForColorMode,
-  THEME_COLOR_MODES
+  resolveThemeSettingsBackdropColor,
+  resolveThemeSettingsForColorMode
 } from "cadjs/lib/themeSettings";
 import {
   displayModeForcesEdges,
   displayModeIsWireframe,
+  normalizeDisplayEdgeSettings,
   normalizeDisplaySettings,
   resolveDisplayEdgeSettings
 } from "cadjs/lib/displaySettings";
@@ -238,27 +238,16 @@ import {
 } from "cadjs/lib/urdf/jointAnimation";
 import { checkMoveIt2ServerLive, moveit2ServerEnabled, requestMoveIt2Server } from "cadjs/lib/urdf/moveit2ServerClient";
 import {
-  cadViewerUsesHostedCatalog,
   readActiveCadDir,
   refreshCadCatalog,
-  refreshCadGenerationStatus,
-  requestStepArtifactGeneration,
-  requestStepSourceStatus
 } from "../workbench/cadManifestStore.js";
-import {
-  STEP_ARTIFACT_GENERATION_FAILURE_DISPLAY_THRESHOLD,
-  runStepArtifactGenerationWithRetries,
-  stepArtifactCanGenerate,
-  stepArtifactGenerationFailureCount,
-  stepArtifactGenerationInProgress,
-  validateGeneratedStepArtifactPayload
-} from "@/workbench/stepArtifactStatus";
 import {
   FILE_STATUS_LEVELS,
   buildFileStatusItems,
   fileStatusHasWarningsOrErrors,
   mostIntenseFileStatusLevel
 } from "@/workbench/fileStatusItems";
+import { useArtifact } from "./workbench/hooks/useArtifact.js";
 import {
   rootAssemblyInspectionNodeId,
   buildAssemblyLeafToNodePickMap,
@@ -293,7 +282,7 @@ import {
 import {
   normalizeParameterValue,
   normalizeParameterValues
-} from "implicitjs/common/parameters.js";
+} from "cadjs/implicit/parameters";
 import { copyTextToClipboard, readTextFromClipboard } from "@/ui/clipboard";
 import { triggerUrlDownload } from "@/ui/download";
 import {
@@ -316,9 +305,18 @@ import {
   DEFAULT_IMPLICIT_EXPORT_RESOLUTION,
   requestImplicitCadExport
 } from "@/workbench/implicitExport";
+import {
+  requestStepExport,
+  stepExportFormatLabel
+} from "@/workbench/stepExport";
 
 const DEFAULT_DOCUMENT_TITLE = "CAD Viewer";
-const LOCAL_ASSET_BACKEND = "local-fs";
+// Single user-facing label for "the viewer is (re)generating the render artifacts a STEP model
+// needs before it can render" — used for both the filename status chip and its tooltip across every
+// artifact-generation trigger (first build, stale rebuild, source-changed regen). Browser-side
+// asset-load/parse stages ("loading mesh", reference "loading topology", etc.) are a different
+// concept and keep their own wording.
+const ARTIFACT_GENERATING_LABEL = "Generating artifacts";
 const EMPTY_LIST = Object.freeze([]);
 const MOVEIT2_SERVER_ENABLED = moveit2ServerEnabled();
 const URDF_POSE_PICKER_DEFAULT_CENTER = Object.freeze([0, 0, 0]);
@@ -336,10 +334,6 @@ const DEFAULT_LARGE_FILE_STATE = Object.freeze({
   selectableTopologyEnabled: false
 });
 
-function viewerAssetBackendFromEnv() {
-  return String(import.meta.env?.VIEWER_ASSET_BACKEND || LOCAL_ASSET_BACKEND).trim().toLowerCase();
-}
-
 function normalizeLargeFileState(value = {}) {
   return {
     selectableTopologyEnabled: value?.selectableTopologyEnabled === true
@@ -352,13 +346,6 @@ function readViewerViewportWidth() {
   }
   const width = Number(window.innerWidth);
   return Number.isFinite(width) && width > 0 ? width : 1600;
-}
-
-function readViewerPrefersDark() {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return false;
-  }
-  return window.matchMedia("(prefers-color-scheme: dark)").matches === true;
 }
 
 function readViewerLayoutMode() {
@@ -1070,42 +1057,24 @@ function buildDxfCacheKey(entry) {
   return fileRef && dxfHash ? `${fileRef}:${dxfHash}` : "";
 }
 
-function ownProperty(object, key) {
-  return Object.prototype.hasOwnProperty.call(object || {}, key);
-}
-
 function entryHasImplicitAsset(entry) {
   return Boolean(entryAssetUrl(entry, "implicit") && entryAssetHash(entry, "implicit"));
 }
 
-function mergeStepSourceStatusIntoEntry(entry, stepSourceStatus) {
-  if (!entry || !stepSourceStatus || typeof stepSourceStatus !== "object") {
+// Hide an entry's render assets (url/hash/bytes/assets) so the viewer treats it as "not yet
+// renderable" — used while its render artifact is missing/stale/building or has failed, so the
+// viewer shows a loading/error state and never renders a stale cache. Once the artifact is ready
+// the unstripped catalog entry is used and the mesh loads.
+function entryWithoutRenderAssets(entry) {
+  if (!entry) {
     return entry;
   }
-  const nextEntry = { ...entry };
-  if (ownProperty(stepSourceStatus, "artifact")) {
-    if (stepSourceStatus.artifact && typeof stepSourceStatus.artifact === "object") {
-      nextEntry.artifact = stepSourceStatus.artifact;
-    } else {
-      delete nextEntry.artifact;
-    }
-  }
-
-  const sourceKind = String(stepSourceStatus.sourceKind || "").trim().toLowerCase();
-  if (sourceKind) {
-    nextEntry.sourceKind = sourceKind;
-  }
-  const sourcePath = String(stepSourceStatus.sourcePath || "").trim();
-  if (sourceKind === "python" && sourcePath) {
-    nextEntry.source = {
-      ...(entry.source && typeof entry.source === "object" ? entry.source : {}),
-      file: sourcePath,
-      sourcePath,
-    };
-  } else if (sourceKind === "step" && ownProperty(nextEntry, "source")) {
-    delete nextEntry.source;
-  }
-  return nextEntry;
+  const next = { ...entry };
+  delete next.url;
+  delete next.hash;
+  delete next.bytes;
+  delete next.assets;
+  return next;
 }
 
 function normalizeViewerDirectoryOptions(viewerServerInfo) {
@@ -1130,7 +1099,6 @@ function normalizeViewerDirectoryOptions(viewerServerInfo) {
 
 export default function CadWorkspace({
   manifestEntries: manifestEntriesProp = [],
-  generationStatus = null,
   manifestRevision = 0,
   catalogHydrated = false,
   catalogRefreshing = false,
@@ -1141,13 +1109,6 @@ export default function CadWorkspace({
   const catalogEntries = manifestEntries;
   const explicitDirParam = readCadDirParam();
   const explicitFileParam = readCadParam();
-  const viewerAssetBackend = viewerAssetBackendFromEnv();
-  const activeGeneratorFiles = useMemo(() => (
-    Object.entries(generationStatus?.files || {})
-      .filter(([, status]) => status?.running === true)
-      .map(([file]) => String(file || "").trim())
-      .filter(Boolean)
-  ), [generationStatus]);
   const catalogRootDir = String(activeDir || "").trim();
   const [query, setQuery] = useState("");
   const initialFileViewerDirectoryStateRef = useRef(null);
@@ -1167,9 +1128,6 @@ export default function CadWorkspace({
   const [openTabs, setOpenTabs] = useState([]);
   const [viewerServerInfo, setViewerServerInfo] = useState(null);
   const viewerServerBackend = String(viewerServerInfo?.backend || "").trim().toLowerCase();
-  const directoryCatalogActive = Boolean(catalogRootDir) ||
-    cadViewerUsesHostedCatalog(viewerAssetBackend) ||
-    cadViewerUsesHostedCatalog(viewerServerBackend);
   const [selectedKey, setSelectedKey] = useState("");
   const [fileSheetOpenSectionIds, setFileSheetOpenSectionIds] = useState(null);
   const [dxfThicknessMm, setDxfThicknessMm] = useState(0);
@@ -1190,7 +1148,6 @@ export default function CadWorkspace({
   const [selectedRenderPartIdByAssemblyPartId, setSelectedRenderPartIdByAssemblyPartId] = useState({});
   const [selectedWholeEntryCadRefToken, setSelectedWholeEntryCadRefToken] = useState("");
   const [expandedStepTreeNodeIds, setExpandedStepTreeNodeIds] = useState([]);
-  const [stepTreeRootShowMore, setStepTreeRootShowMore] = useState(false);
   const [activeTreeNodeScrollKey, setActiveTreeNodeScrollKey] = useState("");
   const [hiddenPartIds, setHiddenPartIds] = useState([]);
   const [isolatedAssemblyNodeIds, setIsolatedAssemblyNodeIds] = useState([]);
@@ -1200,14 +1157,6 @@ export default function CadWorkspace({
   const [hoveredModelPartId, setHoveredModelPartId] = useState("");
   const [copyStatus, setCopyStatus] = useState("");
   const [stepUpdateInProgress, setStepUpdateInProgress] = useState(false);
-  const [stepArtifactGenerationStateByKey, setStepArtifactGenerationStateByKey] = useState({});
-  const [stepSourceStatusState, setStepSourceStatusState] = useState({
-    key: "",
-    file: "",
-    status: null,
-    loading: false,
-    error: ""
-  });
   const [screenshotStatus, setScreenshotStatus] = useState("");
   const [fileAccessBusyKey, setFileAccessBusyKey] = useState("");
   const [persistenceStatus, setPersistenceStatus] = useState("");
@@ -1230,23 +1179,29 @@ export default function CadWorkspace({
   const themeSettings = themeState.settings;
   const themePresetId = themeState.presetId;
   const availableThemePresets = useMemo(() => buildAvailableThemePresets(customThemePresets), [customThemePresets]);
-  const [systemPrefersDark, setSystemPrefersDark] = useState(readViewerPrefersDark);
-  const [colorSchemePreference, setColorSchemePreference] = useState(readColorSchemePreference);
-  const resolvedColorSchemeMode = useMemo(
-    () => resolveColorSchemeMode(colorSchemePreference, { prefersDark: systemPrefersDark }),
-    [colorSchemePreference, systemPrefersDark]
-  );
+  const [appearanceEditing, setAppearanceEditing] = useState(false);
   const resolvedThemeSettings = useMemo(
-    () => resolveThemeSettingsForColorMode(themeSettings, {
-      prefersDark: resolvedColorSchemeMode === DARK_COLOR_SCHEME_ID
-    }),
-    [resolvedColorSchemeMode, themeSettings]
+    () => resolveThemeSettingsForColorMode(themeSettings, { prefersDark: false }),
+    [themeSettings]
   );
-  const resolvedDisplayEdgeSettings = useMemo(
-    () => resolveDisplayEdgeSettings(displaySettings),
-    [displaySettings]
-  );
+  const resolvedDisplayEdgeSettings = useMemo(() => {
+    const base = resolveDisplayEdgeSettings(displaySettings);
+    // A theme may define its own outline (e.g. Terminal's neon-green linework).
+    // When it opts in, the theme edges take over as the base appearance; every
+    // other theme leaves edges entirely to the per-file display settings.
+    const themeEdges = resolvedThemeSettings.edges;
+    if (themeEdges && themeEdges.enabled === true) {
+      return normalizeDisplayEdgeSettings({ ...base, ...themeEdges });
+    }
+    return base;
+  }, [displaySettings, resolvedThemeSettings]);
+  // App light/dark is inferred from the active theme's dominant background color
+  // (not a user preference). The nav/sidebars float over the transparent
+  // viewport, so their contrast must track whatever canvas sits behind them.
   const cadWorkspaceGlassTone = useMemo(() => inferThemeSettingsSceneTone(resolvedThemeSettings), [resolvedThemeSettings]);
+  const resolvedColorSchemeMode = cadWorkspaceGlassTone === "dark"
+    ? DARK_COLOR_SCHEME_ID
+    : LIGHT_COLOR_SCHEME_ID;
   const updateDisplaySettings = useCallback((nextValue) => {
     setDisplaySettings((current) => normalizeDisplaySettings(
       typeof nextValue === "function" ? nextValue(current) : nextValue
@@ -1256,12 +1211,6 @@ export default function CadWorkspace({
     updateDisplaySettings((current) => ({
       ...normalizeDisplaySettings(current),
       mode: nextMode
-    }));
-  }, [updateDisplaySettings]);
-  const updateDisplayProjection = useCallback((nextProjection) => {
-    updateDisplaySettings((current) => ({
-      ...normalizeDisplaySettings(current),
-      projection: nextProjection
     }));
   }, [updateDisplaySettings]);
   const updateImplicitGraphicsSettings = useCallback((nextValue) => {
@@ -1293,7 +1242,8 @@ export default function CadWorkspace({
     activeId: "",
     playing: false,
     elapsedSec: 0,
-    speed: 1
+    speed: 1,
+    loopEnabled: true
   });
   const stepModuleParameterValuesRef = useRef(stepModuleParameterValues);
   const stepModuleAnimationStateRef = useRef(stepModuleAnimationState);
@@ -1302,7 +1252,8 @@ export default function CadWorkspace({
     activeId: "",
     playing: false,
     elapsedSec: 0,
-    speed: 1
+    speed: 1,
+    loopEnabled: true
   });
   const implicitAnimationStateRef = useRef(implicitAnimationState);
   const [implicitGraphicsSettings, setImplicitGraphicsSettings] = useState(() => normalizeImplicitGraphicsSettings());
@@ -1324,9 +1275,6 @@ export default function CadWorkspace({
     smoothingMs: URDF_JOINT_ANIMATION_FOLLOW_MS,
     lastTimestampMs: 0
   });
-  const stepArtifactGenerationRequestsRef = useRef(new Map());
-  const selectedStepArtifactBuildKeyRef = useRef("");
-
   const handlePersistenceWriteError = useCallback(({ key }) => {
     const failureKey = String(key || "browser-storage");
     if (lastPersistenceFailureKeyRef.current === failureKey) {
@@ -1467,42 +1415,58 @@ export default function CadWorkspace({
         catalogRefreshing
       });
   const catalogSelectedEntrySourceFormat = entrySourceFormat(catalogSelectedEntry);
-  const activeStepArtifactGenerationFiles = useMemo(() => {
-    const files = Object.values(stepArtifactGenerationStateByKey)
-      .filter((state) => state?.status === "loading" && state?.file)
-      .map((state) => String(state.file).trim())
-      .filter(Boolean);
-    return [...new Set(files)];
-  }, [stepArtifactGenerationStateByKey]);
-  const selectedGeneratorRunning = Boolean(
-    catalogSelectedEntry &&
-    activeGeneratorFiles.includes(fileKey(catalogSelectedEntry))
+  // Unified render-artifact status for the selected entry: ready (render) | generating (loading) |
+  // error (fatal). A missing/stale cache is not an issue — it just triggers a (re)build. Replaces
+  // the per-entry step-source-status fetch, the mesh-stripping merge, and the build effect.
+  // STEP entries and generated DXF drawings (`.dxf.py`, sourceKind "python") are artifact-managed;
+  // a raw imported `.dxf` renders directly from disk and never hits the artifact route.
+  const selectedArtifact = useArtifact(
+    catalogSelectedEntry ? fileKey(catalogSelectedEntry) : "",
+    {
+      enabled: catalogSelectedEntrySourceFormat === RENDER_FORMAT.STEP ||
+        (catalogSelectedEntrySourceFormat === RENDER_FORMAT.DXF &&
+          catalogSelectedEntry?.sourceKind === "python"),
+      freshnessKey: `${catalogSelectedEntry?.hash || ""}:${manifestRevision}`,
+    }
   );
-  const selectedStepSourceStatusFile = catalogSelectedEntrySourceFormat === RENDER_FORMAT.STEP && catalogSelectedEntry
-    ? fileKey(catalogSelectedEntry)
-    : "";
-  const selectedStepSourceStatusKey = selectedStepSourceStatusFile
-    ? [
-        selectedStepSourceStatusFile,
-        catalogSelectedEntry?.hash || "",
-        manifestRevision
-      ].join(":")
-    : "";
-  const selectedStepSourceStatus =
-    !selectedGeneratorRunning && selectedStepSourceStatusKey && stepSourceStatusState.key === selectedStepSourceStatusKey
-      ? stepSourceStatusState.status
-      : null;
+  const selectedArtifactGenerating = selectedArtifact.status === "generating";
+  const activeStepArtifactGenerationFiles = useMemo(
+    () => (selectedArtifactGenerating && catalogSelectedEntry ? [fileKey(catalogSelectedEntry)] : []),
+    [selectedArtifactGenerating, catalogSelectedEntry]
+  );
+  // While the artifact is missing/stale/building/broken, hide the (possibly stale) render assets so
+  // the viewer shows a loading or error state and renders only the fresh artifact once ready.
   const selectedEntry = useMemo(
-    () => mergeStepSourceStatusIntoEntry(catalogSelectedEntry, selectedStepSourceStatus),
-    [catalogSelectedEntry, selectedStepSourceStatus]
+    () => (!catalogSelectedEntry || selectedArtifact.status === "ready"
+      ? catalogSelectedEntry
+      : entryWithoutRenderAssets(catalogSelectedEntry)),
+    [catalogSelectedEntry, selectedArtifact.status]
   );
+  // Cache states never become user-facing "issues"; only a fatal build/source failure does.
+  const selectedStepSourceStatus = selectedArtifact.status === "error"
+    ? {
+        artifact: {
+          ok: false,
+          error: "render_artifact_unavailable",
+          message: selectedArtifact.error || "Render artifact is unavailable.",
+          stepPath: catalogSelectedEntry ? fileKey(catalogSelectedEntry) : "",
+        },
+      }
+    : null;
   const selectedEntrySourceFormat = entrySourceFormat(selectedEntry);
   const selectedFileSheetKind = fileSheetKindForEntry(selectedEntry);
+  // Some kinds (e.g. a mesh/STL) have no file-specific sections; when so, hide
+  // the file-sheet toggle and the sheet entirely instead of showing an empty
+  // sidebar.
+  const selectedFileSheetHasSections = useMemo(
+    () => renderedFileSheetSectionIds(selectedFileSheetKind).length > 0,
+    [selectedFileSheetKind]
+  );
   const directoryOptions = useMemo(
     () => normalizeViewerDirectoryOptions(viewerServerInfo),
     [viewerServerInfo]
   );
-  const activeViewerDir = readActiveCadDir({ assetBackend: viewerAssetBackend });
+  const activeViewerDir = readActiveCadDir();
   const activeDirectory = catalogRootDir || activeViewerDir;
   const directorySelectionEligible = !explicitDirParam && !activeDirectory;
   const directorySelectionActive = directorySelectionEligible && directoryOptions.length > 1;
@@ -1512,13 +1476,14 @@ export default function CadWorkspace({
   const directoryNavigationAvailable = !directorySelectionActive;
   const stepArtifactGenerationAvailable = viewerServerInfo
     ? viewerServerInfo.stepArtifactGenerationAvailable !== false
-    : viewerAssetBackend === LOCAL_ASSET_BACKEND;
+    : true;
   const fileAccessBackend = viewerServerInfo ? (viewerServerBackend || "local-fs") : "";
   const fileRevealAvailable = fileAccessBackend === "local-fs";
   const filePathCopyAvailable = fileAccessBackend === "local-fs" && Boolean(
     viewerServerInfo?.rootPath || viewerServerInfo?.directoryRoot
   );
-  const fileLinkCopyAvailable = fileAccessBackend === "vercel-blob";
+  // The local-fs viewer has no remote asset links; the copy-link affordance is hosted-only.
+  const fileLinkCopyAvailable = false;
   const isStepView = selectedEntrySourceFormat === RENDER_FORMAT.STEP;
   const isAssemblyView = selectedEntry?.kind === "assembly";
   const isUrdfView = isRobotRenderFormat(selectedEntrySourceFormat);
@@ -1551,46 +1516,9 @@ export default function CadWorkspace({
   const selectedEntryHasDxf = entryHasDxf(selectedEntry);
   const selectedEntryHasGcode = entryHasGcode(selectedEntry);
   const selectedEntryHasImplicit = entryHasImplicitAsset(selectedEntry);
-  const selectedStepArtifactExternalGenerationActive = stepArtifactGenerationInProgress({
-    entry: selectedEntry,
-    activeGenerationFiles: activeGeneratorFiles
-  });
-  const selectedStepArtifactBuildFile = !selectedEntryHasMesh && stepArtifactCanGenerate(
-    selectedEntry,
-    selectedEntrySourceFormat,
-    { generationAvailable: stepArtifactGenerationAvailable || selectedStepArtifactExternalGenerationActive }
-  )
-    ? fileKey(selectedEntry)
-    : "";
-  const selectedStepArtifactBuildKey = selectedStepArtifactBuildFile
-      ? [
-          selectedStepArtifactBuildFile,
-          selectedEntry?.hash || "",
-          selectedEntry?.artifact?.error || ""
-        ].join(":")
-    : "";
-  const selectedStepArtifactGenerationState = selectedStepArtifactBuildKey
-    ? stepArtifactGenerationStateByKey[selectedStepArtifactBuildKey]
-    : null;
-  const selectedStepArtifactGenerationStatus = selectedStepArtifactGenerationState?.status || "idle";
-  const selectedStepArtifactGenerationFailureCount = stepArtifactGenerationFailureCount(
-    selectedStepArtifactGenerationState
-  );
-  const selectedStepArtifactGenerationActive = stepArtifactGenerationInProgress({
-    entry: selectedEntry,
-    generationState: selectedStepArtifactGenerationState,
-    activeGenerationFiles: activeGeneratorFiles
-  });
-  const selectedStepArtifactRenderPending = Boolean(
-    selectedStepArtifactBuildKey &&
-    (
-      selectedStepArtifactGenerationActive ||
-      (
-        selectedStepArtifactGenerationStatus !== "error" &&
-        selectedStepArtifactGenerationStatus !== "ready"
-      )
-    )
-  );
+  // The selected entry's render artifact is (re)building -> show the loading state. Replaces the
+  // old !entryHasMesh + buildable-code derivation.
+  const selectedStepArtifactRenderPending = selectedArtifactGenerating;
   const selectedMeshHash = entryMeshAssetSignature(selectedEntry);
   const selectedMeshMatches =
     !!meshState &&
@@ -1776,7 +1704,6 @@ export default function CadWorkspace({
         console.warn("Failed to refresh CAD catalog", error);
       }
     });
-    refreshCadGenerationStatus();
   }, [directoryAutoEnterDir]);
 
   useEffect(() => {
@@ -2162,7 +2089,8 @@ export default function CadWorkspace({
     ...stepModuleAnimationState,
     activeId: selectedStepModuleActiveAnimation?.id || stepModuleAnimationState.activeId || "",
     duration: selectedStepModuleActiveAnimation?.duration || 0,
-    loop: selectedStepModuleActiveAnimation?.loop !== false
+    loop: selectedStepModuleActiveAnimation?.loop !== false,
+    loopEnabled: stepModuleAnimationState.loopEnabled ?? (selectedStepModuleActiveAnimation?.loop !== false)
   }), [selectedStepModuleActiveAnimation, stepModuleAnimationState]);
   const selectedStepParameterRuntime = useMemo(() => {
     if (!selectedStepModuleDefinition || !stepModuleEnabled) {
@@ -2268,7 +2196,9 @@ export default function CadWorkspace({
       ...stepModuleAnimationStateRef.current,
       activeId: animation?.id || "",
       playing: false,
-      elapsedSec: 0
+      elapsedSec: 0,
+      // Reset the loop preference to the newly-selected animation's default.
+      loopEnabled: animation?.loop !== false
     };
     stepModuleAnimationStateRef.current = nextState;
     resetStepAnimationStore({
@@ -2365,6 +2295,19 @@ export default function CadWorkspace({
     setStepModuleAnimationState(nextState);
   }, []);
 
+  const handleStepModuleAnimationLoopToggle = useCallback((nextLoopEnabled) => {
+    const currentState = stepModuleAnimationStateRef.current;
+    const animation = findStepModuleAnimation(selectedStepModuleDefinition, currentState.activeId);
+    const currentLoop = currentState.loopEnabled ?? (animation?.loop !== false);
+    const loopEnabled = typeof nextLoopEnabled === "boolean" ? nextLoopEnabled : !currentLoop;
+    const nextState = {
+      ...currentState,
+      loopEnabled
+    };
+    stepModuleAnimationStateRef.current = nextState;
+    setStepModuleAnimationState(nextState);
+  }, [selectedStepModuleDefinition]);
+
   const handleStepModuleEnabledChange = useCallback((enabled) => {
     const nextEnabled = enabled !== false;
     setStepModuleEnabled(nextEnabled);
@@ -2407,7 +2350,8 @@ export default function CadWorkspace({
       const speed = clampNumber(currentState.speed, 0.1, 5);
       let elapsedSec = getStepAnimationElapsed() + (deltaSec * speed);
       let playing = currentState.playing;
-      if (animation.loop !== false) {
+      const loopEnabled = currentState.loopEnabled ?? (animation.loop !== false);
+      if (loopEnabled) {
         elapsedSec %= duration;
       } else if (elapsedSec >= duration) {
         elapsedSec = duration;
@@ -2493,7 +2437,8 @@ export default function CadWorkspace({
     ...implicitAnimationState,
     activeId: selectedImplicitActiveAnimation?.id || implicitAnimationState.activeId || "",
     duration: selectedImplicitActiveAnimation?.duration || 0,
-    loop: selectedImplicitActiveAnimation?.loop !== false
+    loop: selectedImplicitActiveAnimation?.loop !== false,
+    loopEnabled: implicitAnimationState.loopEnabled ?? (selectedImplicitActiveAnimation?.loop !== false)
   }), [implicitAnimationState, selectedImplicitActiveAnimation]);
   const implicitRenderParameterValues = useThrottledValue(
     implicitParameterValues,
@@ -2659,7 +2604,8 @@ export default function CadWorkspace({
         ...current,
         activeId: animation?.id || "",
         playing: false,
-        elapsedSec: 0
+        elapsedSec: 0,
+        loopEnabled: animation?.loop !== false
       };
       implicitAnimationStateRef.current = nextState;
       return nextState;
@@ -2721,6 +2667,23 @@ export default function CadWorkspace({
     });
   }, []);
 
+  const handleImplicitAnimationLoopToggle = useCallback((nextLoopEnabled) => {
+    const animation = findParameterAnimation(
+      selectedImplicitDefinition,
+      implicitAnimationStateRef.current.activeId
+    );
+    setImplicitAnimationState((current) => {
+      const currentLoop = current.loopEnabled ?? (animation?.loop !== false);
+      const loopEnabled = typeof nextLoopEnabled === "boolean" ? nextLoopEnabled : !currentLoop;
+      const nextState = {
+        ...current,
+        loopEnabled
+      };
+      implicitAnimationStateRef.current = nextState;
+      return nextState;
+    });
+  }, [selectedImplicitDefinition]);
+
   useEffect(() => {
     if (
       !selectedImplicitDefinition ||
@@ -2744,7 +2707,8 @@ export default function CadWorkspace({
         const speed = clampNumber(current.speed, 0.1, 5);
         let elapsedSec = current.elapsedSec + (deltaSec * speed);
         let playing = current.playing;
-        if (selectedImplicitActiveAnimation.loop !== false) {
+        const loopEnabled = current.loopEnabled ?? (selectedImplicitActiveAnimation.loop !== false);
+        if (loopEnabled) {
           elapsedSec %= duration;
         } else if (elapsedSec >= duration) {
           elapsedSec = duration;
@@ -3114,12 +3078,10 @@ export default function CadWorkspace({
     !!selectedEntry &&
     urdfStatus !== ASSET_STATUS.ERROR &&
     (!selectedUrdfMatches || urdfStatus === ASSET_STATUS.LOADING);
+  // A fatal render-artifact error (not building) stops the loading spinner so the error surfaces.
   const stepArtifactBlocksRender =
     effectiveRenderFormat === RENDER_FORMAT.STEP &&
-    selectedEntry?.artifact &&
-    !selectedEntry.artifact.ok &&
-    !selectedEntryHasMesh &&
-    !selectedStepArtifactRenderPending;
+    selectedArtifact.status === "error";
   const stepViewerLoading =
     !!selectedEntry &&
     (selectedStepArtifactRenderPending || !stepArtifactBlocksRender) &&
@@ -3134,7 +3096,7 @@ export default function CadWorkspace({
       : isRobotRenderFormat(effectiveRenderFormat)
         ? urdfViewerLoading
         : stepViewerLoading;
-  const effectiveViewerLoading = viewerLoading || selectedGeneratorRunning || fileParamSelectionPending;
+  const effectiveViewerLoading = viewerLoading || selectedArtifactGenerating || fileParamSelectionPending;
   const assemblySidebarLoading =
     isAssemblyView &&
     selectedMeshMatches &&
@@ -3146,7 +3108,7 @@ export default function CadWorkspace({
     selectedAssemblyStructureReady &&
     !selectedAssemblyInteractionReady &&
     !selectedAssemblyHydrationFailed;
-  const viewerLoadingLabel = selectedGeneratorRunning
+  const viewerLoadingLabel = selectedArtifactGenerating
     ? "Generating file..."
     : effectiveRenderFormat === RENDER_FORMAT.DXF
     ? selectedEntry && !selectedEntryHasDxf
@@ -3165,19 +3127,19 @@ export default function CadWorkspace({
             : effectiveRenderFormat === RENDER_FORMAT.GLB
               ? "Loading GLB..."
               : stepUpdateInProgress
-                ? "STEP changed. Updating/regenerating CAD..."
+                ? ARTIFACT_GENERATING_LABEL
                 : selectedStepArtifactRenderPending
-                  ? "Generating STEP GLB artifact..."
+                  ? ARTIFACT_GENERATING_LABEL
                   : selectedStepModuleLoading
                     ? "Loading STEP module..."
                   : selectedEntry && !selectedEntryHasMesh
-                    ? "Generating CAD assets..."
+                    ? ARTIFACT_GENERATING_LABEL
                     : "Loading CAD...";
   const viewerAlert = useMemo(() => {
     if (viewerRuntimeAlert?.blocking) {
       return viewerRuntimeAlert;
     }
-    if (!selectedEntry || viewerLoading || selectedGeneratorRunning) {
+    if (!selectedEntry || viewerLoading || selectedArtifactGenerating) {
       return null;
     }
     if (effectiveRenderFormat === RENDER_FORMAT.DXF) {
@@ -3227,7 +3189,7 @@ export default function CadWorkspace({
     implicitStatus,
     selectedDxfData,
     selectedEntry,
-    selectedGeneratorRunning,
+    selectedArtifactGenerating,
     selectedGcodePreviewError,
     selectedImplicitRuntimeError,
     selectedImplicitRuntimeModel,
@@ -3351,7 +3313,7 @@ export default function CadWorkspace({
     }
     setTabToolsWidth(defaultFileSheetWidth);
   }, [defaultFileSheetWidth, fileSheetWidthIsCustom]);
-  const desktopFileSheetOpen = isDesktop && tabToolsOpen && !!selectedFileSheetKind && !previewMode;
+  const desktopFileSheetOpen = isDesktop && tabToolsOpen && !!selectedFileSheetKind && selectedFileSheetHasSections && !previewMode;
   const effectiveSidebarOpen = directoryNavigationAvailable && sidebarOpen && !previewMode;
   const desktopSidebarOpen = isDesktop && effectiveSidebarOpen && !previewMode;
 
@@ -3360,14 +3322,6 @@ export default function CadWorkspace({
   const readGlobalThemeState = useCallback(() => (
     readThemeSettingsState(readCustomThemePresets())
   ), []);
-
-  const handleColorSchemePreferenceChange = useCallback((nextPreference) => {
-    const normalizedPreference = normalizeColorSchemeId(nextPreference);
-    if (!writeColorSchemePreference(normalizedPreference, { onWriteError: handlePersistenceWriteError })) {
-      return;
-    }
-    setColorSchemePreference(normalizedPreference);
-  }, [handlePersistenceWriteError]);
 
   const updateThemeSettings = useCallback((updater, options = {}) => {
     const persistGlobal = options.persistGlobal === true;
@@ -3399,6 +3353,15 @@ export default function CadWorkspace({
     });
   }, [customThemePresets, handlePersistenceWriteError, themePresetId]);
 
+  // Projection is a theme trait; the viewport toolbar edits it as a live
+  // theme-settings draft, the same as any appearance-editor change.
+  const updateThemeProjection = useCallback((nextProjection) => {
+    updateThemeSettings((current) => ({
+      ...current,
+      projection: nextProjection
+    }));
+  }, [updateThemeSettings]);
+
   const handleResetThemeSettings = useCallback(() => {
     const activeThemePreset = availableThemePresets.find((preset) => preset.id === themePresetId);
     if (!activeThemePreset) {
@@ -3410,6 +3373,28 @@ export default function CadWorkspace({
       settings: normalizeThemeSettings(activeThemePreset.settings)
     });
   }, [availableThemePresets, readGlobalThemeState, themePresetId]);
+
+  // Appearance editing is a global sidebar mode (mutually exclusive with the
+  // per-file sheet). Opening with a presetId loads that theme as a live, in-state
+  // draft; edits are not persisted until the user saves inside the editor.
+  const openAppearanceEditor = useCallback((presetId = "") => {
+    const targetId = String(presetId || "").trim();
+    if (targetId) {
+      const preset = availableThemePresets.find((candidate) => candidate.id === targetId);
+      if (preset) {
+        setThemeState({
+          presetId: preset.id,
+          settings: normalizeThemeSettings(preset.settings)
+        });
+      }
+    }
+    setViewerAlertOpen(false);
+    setAppearanceEditing(true);
+  }, [availableThemePresets]);
+
+  const closeAppearanceEditor = useCallback(() => {
+    setAppearanceEditing(false);
+  }, []);
 
   const handleSaveCustomThemePreset = useCallback((themeName) => {
     const savedTheme = saveAndActivateCustomThemePreset(themeName, themeSettings, {
@@ -3568,7 +3553,7 @@ export default function CadWorkspace({
     if (event.button !== 0) {
       return;
     }
-    const rightSheetOpen = !previewMode && tabToolsOpen && !!selectedFileSheetKind;
+    const rightSheetOpen = !previewMode && tabToolsOpen && !!selectedFileSheetKind && selectedFileSheetHasSections;
     if (!isDesktop || !rightSheetOpen) {
       return;
     }
@@ -3600,6 +3585,7 @@ export default function CadWorkspace({
     previewMode,
     sidebarWidth,
     selectedFileSheetKind,
+    selectedFileSheetHasSections,
     setFileSheetWidthIsCustom,
     tabToolsOpen,
     tabToolsWidth
@@ -3652,7 +3638,7 @@ export default function CadWorkspace({
   }, []);
 
   const selectedFileStatusItems = useMemo(() => (
-    selectedGeneratorRunning
+    selectedArtifactGenerating
       ? []
       : buildFileStatusItems({
         entry: selectedEntry,
@@ -3662,17 +3648,15 @@ export default function CadWorkspace({
         urdfData: selectedUrdfData,
         viewerAlert,
         stepArtifactGenerationAvailable,
-        stepArtifactGenerationState: selectedStepArtifactGenerationState,
-        activeGenerationFiles: activeGeneratorFiles,
+        activeGenerationFiles: activeStepArtifactGenerationFiles,
         viewerServerInfo
       })
   ), [
-    activeGeneratorFiles,
+    activeStepArtifactGenerationFiles,
     selectedEntry,
     selectedFileSheetKind,
     selectedGcodeData,
-    selectedGeneratorRunning,
-    selectedStepArtifactGenerationState,
+    selectedArtifactGenerating,
     stepArtifactGenerationAvailable,
     selectedStepSourceStatus,
     selectedUrdfData,
@@ -3775,29 +3759,13 @@ export default function CadWorkspace({
     if (!preset) {
       return false;
     }
-
-    updateThemeSettings(preset.settings, {
-      persistGlobal: true,
-      presetId: preset.id
-    });
-
-    if (openFileSheetSection(FILE_SHEET_SECTION_IDS.THEME_APPEARANCE)) {
-      if (typeof window !== "undefined") {
-        window.requestAnimationFrame(() => {
-          window.requestAnimationFrame(() => {
-            document
-              .querySelector("[data-cad-theme-appearance-section='true']")
-              ?.scrollIntoView({ block: "start", behavior: "instant" });
-          });
-        });
-      }
-    }
-
+    // Editing a preset opens the global appearance editor with that preset
+    // loaded as a local draft (state-only); saving persists it.
+    openAppearanceEditor(preset.id);
     return true;
   }, [
     availableThemePresets,
-    openFileSheetSection,
-    updateThemeSettings
+    openAppearanceEditor
   ]);
 
   useEffect(() => {
@@ -3879,7 +3847,6 @@ export default function CadWorkspace({
       selectedPartIds,
       inspectedAssemblyNodeId: "",
       expandedStepTreeNodeIds,
-      stepTreeRootShowMore,
       fileSheetOpenSectionIds: effectiveFileSheetOpenSectionIds,
       hiddenPartIds,
       camera: activePerspectiveRef.current,
@@ -3901,7 +3868,6 @@ export default function CadWorkspace({
     referenceQuery,
     selectedPartIds,
     selectedReferenceIds,
-    stepTreeRootShowMore,
     tabToolMode,
   ]);
 
@@ -4141,7 +4107,6 @@ export default function CadWorkspace({
     setSelectedRenderPartIdByAssemblyPartId({});
     setSelectedWholeEntryCadRefToken("");
     setExpandedStepTreeNodeIds(nextTab.expandedStepTreeNodeIds);
-    setStepTreeRootShowMore(nextTab.stepTreeRootShowMore);
     setFileSheetOpenSectionIds(nextTab.fileSheetOpenSectionIds);
     setHiddenPartIds(nextTab.hiddenPartIds);
     setIsolatedAssemblyNodeIds([]);
@@ -4175,7 +4140,6 @@ export default function CadWorkspace({
     setSelectedPartIds([]);
     setSelectedRenderPartIdByAssemblyPartId({});
     setExpandedStepTreeNodeIds([]);
-    setStepTreeRootShowMore(false);
     setFileSheetOpenSectionIds(null);
     setHiddenPartIds([]);
     setIsolatedAssemblyNodeIds([]);
@@ -4388,31 +4352,8 @@ export default function CadWorkspace({
   }, [flushActiveFileSession]);
 
   useEffect(() => {
-    const colorSchemeQuery = typeof window !== "undefined"
-      ? window.matchMedia?.("(prefers-color-scheme: dark)")
-      : null;
-    if (!colorSchemeQuery) {
-      return undefined;
-    }
-
-    const handleColorSchemeChange = () => {
-      setSystemPrefersDark(colorSchemeQuery.matches === true);
-    };
-    handleColorSchemeChange();
-    colorSchemeQuery.addEventListener?.("change", handleColorSchemeChange);
-    return () => {
-      colorSchemeQuery.removeEventListener?.("change", handleColorSchemeChange);
-    };
-  }, []);
-
-  useEffect(() => {
-    const documentColorSchemePreference = themeSettings.colorMode === THEME_COLOR_MODES.SYSTEM
-      ? colorSchemePreference
-      : themeSettings.colorMode;
-    applyColorSchemeToDocument(documentColorSchemePreference, document.documentElement, {
-      prefersDark: systemPrefersDark
-    });
-  }, [colorSchemePreference, systemPrefersDark, themeSettings.colorMode]);
+    applyColorSchemeToDocument(resolvedColorSchemeMode, document.documentElement);
+  }, [resolvedColorSchemeMode]);
 
   useEffect(() => {
     writeCustomThemePresets(customThemePresets, {
@@ -4427,14 +4368,22 @@ export default function CadWorkspace({
     };
   }, [cadWorkspaceGlassTone]);
 
+  // Glass chrome (navbar, toolbars, popovers) tints toward the active scene
+  // backdrop so the UI blends with whichever theme is selected.
+  useEffect(() => {
+    document.documentElement.style.setProperty(
+      "--cad-scene-backdrop",
+      resolveThemeSettingsBackdropColor(resolvedThemeSettings)
+    );
+    return () => {
+      document.documentElement.style.removeProperty("--cad-scene-backdrop");
+    };
+  }, [resolvedThemeSettings]);
+
   useEffect(() => {
     const handleStorage = (event) => {
       const action = cadDirectoryStorageEventAction(event.key);
       if (action === CAD_DIRECTORY_STORAGE_EVENT_ACTION.IGNORE) {
-        return;
-      }
-      if (action === CAD_DIRECTORY_STORAGE_EVENT_ACTION.COLOR_SCHEME) {
-        setColorSchemePreference(readColorSchemePreference());
         return;
       }
       try {
@@ -4724,164 +4673,10 @@ export default function CadWorkspace({
     expandFileViewerTreeToEntry(selectedEntry);
   }, [expandFileViewerTreeToEntry, selectedEntry]);
 
-  useEffect(() => {
-    selectedStepArtifactBuildKeyRef.current = selectedStepArtifactBuildKey;
-  }, [selectedStepArtifactBuildKey]);
-
-  useEffect(() => {
-    if (!selectedStepArtifactBuildKey || !selectedStepArtifactBuildFile) {
-      return undefined;
-    }
-
-    if (selectedStepArtifactExternalGenerationActive) {
-      return undefined;
-    }
-
-    if (
-      selectedStepArtifactGenerationStatus === "ready" ||
-      (
-        selectedStepArtifactGenerationStatus === "error" &&
-        selectedStepArtifactGenerationFailureCount >= STEP_ARTIFACT_GENERATION_FAILURE_DISPLAY_THRESHOLD
-      )
-    ) {
-      return undefined;
-    }
-
-    if (stepArtifactGenerationRequestsRef.current.has(selectedStepArtifactBuildKey)) {
-      return undefined;
-    }
-
-    const request = {
-      key: selectedStepArtifactBuildKey,
-      file: selectedStepArtifactBuildFile
-    };
-    stepArtifactGenerationRequestsRef.current.set(selectedStepArtifactBuildKey, request);
-    setStatus(ASSET_STATUS.LOADING);
-    setError("");
-
-    const runGeneration = () => (
-      runStepArtifactGenerationWithRetries({
-        key: selectedStepArtifactBuildKey,
-        file: selectedStepArtifactBuildFile,
-        initialFailureCount: selectedStepArtifactGenerationFailureCount,
-        generate: requestStepArtifactGeneration,
-        isCurrent: () => stepArtifactGenerationRequestsRef.current.get(selectedStepArtifactBuildKey) === request,
-        onState: (state) => {
-          setStepArtifactGenerationStateByKey((current) => ({
-            ...current,
-            [selectedStepArtifactBuildKey]: state
-          }));
-        },
-        onFinalError: (message) => {
-          if (selectedStepArtifactBuildKeyRef.current === selectedStepArtifactBuildKey) {
-            setStatus(ASSET_STATUS.ERROR);
-            setError(message);
-          }
-        },
-        validatePayload: (payload) => validateGeneratedStepArtifactPayload(
-          payload,
-          { file: selectedStepArtifactBuildFile }
-        )
-      })
-    );
-
-    runGeneration()
-      .finally(() => {
-        if (stepArtifactGenerationRequestsRef.current.get(selectedStepArtifactBuildKey) === request) {
-          stepArtifactGenerationRequestsRef.current.delete(selectedStepArtifactBuildKey);
-        }
-      });
-
-    return undefined;
-  }, [
-    selectedStepArtifactBuildFile,
-    selectedStepArtifactBuildKey,
-    selectedStepArtifactExternalGenerationActive,
-    selectedStepArtifactGenerationFailureCount,
-    selectedStepArtifactGenerationStatus,
-    setError,
-    setStatus
-  ]);
-
-  useEffect(() => {
-    if (!selectedStepSourceStatusKey || !selectedStepSourceStatusFile) {
-      setStepSourceStatusState((current) => (
-        current.status === null && !current.loading
-          ? current
-          : {
-              key: "",
-              file: "",
-              status: null,
-              loading: false,
-              error: ""
-            }
-      ));
-      return undefined;
-    }
-
-    let cancelled = false;
-    let retryTimer = 0;
-    let attempts = 0;
-    const controller = new AbortController();
-
-    const loadStatus = () => {
-      setStepSourceStatusState((current) => ({
-        key: selectedStepSourceStatusKey,
-        file: selectedStepSourceStatusFile,
-        status: current.key === selectedStepSourceStatusKey ? current.status : null,
-        loading: true,
-        error: ""
-      }));
-      requestStepSourceStatus(selectedStepSourceStatusFile, { signal: controller.signal })
-        .then((payload) => {
-          if (cancelled || controller.signal.aborted) {
-            return;
-          }
-          setStepSourceStatusState({
-            key: selectedStepSourceStatusKey,
-            file: selectedStepSourceStatusFile,
-            status: payload,
-            loading: false,
-            error: ""
-          });
-          const stepStatus = String(payload?.step?.status || "").trim();
-          if (
-            selectedStepArtifactGenerationStatus === "ready" &&
-            (stepStatus === "missing" || stepStatus === "stale") &&
-            attempts < 6
-          ) {
-            attempts += 1;
-            retryTimer = window.setTimeout(loadStatus, 1500);
-          }
-        })
-        .catch((statusError) => {
-          if (cancelled || controller.signal.aborted) {
-            return;
-          }
-          setStepSourceStatusState({
-            key: selectedStepSourceStatusKey,
-            file: selectedStepSourceStatusFile,
-            status: null,
-            loading: false,
-            error: statusError instanceof Error ? statusError.message : String(statusError)
-          });
-        });
-    };
-
-    loadStatus();
-
-    return () => {
-      cancelled = true;
-      controller.abort();
-      if (retryTimer) {
-        window.clearTimeout(retryTimer);
-      }
-    };
-  }, [
-    selectedStepArtifactGenerationStatus,
-    selectedStepSourceStatusFile,
-    selectedStepSourceStatusKey
-  ]);
+  // The render-artifact (re)build + freshness flow now lives entirely in useArtifact (see
+  // selectedArtifact above): it GETs /__cad/artifact for freshness and POSTs to (re)build when
+  // missing/stale, reporting ready | generating | error. The old build effect + step-source-status
+  // fetch effect that this replaced have been removed.
 
   useEffect(() => {
     if (!selectedEntry) {
@@ -5062,12 +4857,20 @@ export default function CadWorkspace({
     setUrdfStatus
   ]);
 
+  // Stable key over the expanded tree nodes whose topology should be loaded. An assembly's
+  // reference state is only a match if it was composed for exactly this expanded set, so expanding
+  // a new node re-triggers a load (which fetches only the newly-needed component). A single part
+  // has no tree; its loaded key is "*".
+  const requestedTopologyKey = isAssemblyView
+    ? requestedStepTreeTopologyNodeIds.slice().sort().join("|")
+    : "*";
   const selectedReferencesMatch =
     !!referenceState &&
     !!selectedEntry &&
     selectedEntryHasReferences &&
     referenceState.fileRef === fileKey(selectedEntry) &&
-    referenceState.referenceHash === buildReferenceCacheKey(selectedEntry);
+    referenceState.referenceHash === buildReferenceCacheKey(selectedEntry) &&
+    (referenceState.loadedTopologyKey || "*") === requestedTopologyKey;
   const selectedSelectorRuntime = selectedReferencesMatch ? referenceState?.selectorRuntime || null : null;
   const selectedDisplayEdgesMatch =
     !!displayEdgeState &&
@@ -5142,7 +4945,7 @@ export default function CadWorkspace({
     if (selectedReferencesMatch) {
       return;
     }
-    loadReferencesForEntry(selectedEntry).catch((err) => {
+    loadReferencesForEntry(selectedEntry, requestedStepTreeTopologyNodeIds).catch((err) => {
       setReferenceStatus(REFERENCE_STATUS.ERROR);
       setReferenceError(err instanceof Error ? err.message : String(err));
     });
@@ -5151,6 +4954,7 @@ export default function CadWorkspace({
     isAssemblyView,
     loadReferencesForEntry,
     referenceLoadingEnabled,
+    requestedStepTreeTopologyNodeIds,
     selectedEntry,
     selectedEntryHasReferences,
     selectedReferencesMatch
@@ -5197,6 +5001,8 @@ export default function CadWorkspace({
   const {
     currentReferences,
     activeReferenceMap,
+    selectedReferences,
+    selectedParts,
     hoveredReferenceId,
     hoveredPartId,
     visibleReferences
@@ -5217,6 +5023,13 @@ export default function CadWorkspace({
     hoveredListPartId,
     hoveredModelPartId
   });
+
+  // The Reference inspector shows every selected element: topology references
+  // (faces/edges/shapes) plus selected components and subassemblies.
+  const selectedReferenceItems = useMemo(
+    () => [...(selectedReferences || []), ...(selectedParts || [])],
+    [selectedReferences, selectedParts]
+  );
 
   useCadWorkspaceSelection({
     isAssemblyView,
@@ -5547,10 +5360,10 @@ export default function CadWorkspace({
       return null;
     }
 
-    if (selectedGeneratorRunning) {
+    if (selectedArtifactGenerating) {
       return {
         loading: true,
-        label: "generating",
+        label: ARTIFACT_GENERATING_LABEL,
         title: "Generator script is running"
       };
     }
@@ -5590,7 +5403,7 @@ export default function CadWorkspace({
     if (effectiveRenderFormat === RENDER_FORMAT.STEP && stepUpdateInProgress) {
       return {
         loading: true,
-        label: "building",
+        label: ARTIFACT_GENERATING_LABEL,
         title: viewerLoadingLabel
       };
     }
@@ -5598,7 +5411,7 @@ export default function CadWorkspace({
     if (effectiveRenderFormat === RENDER_FORMAT.STEP && selectedStepArtifactRenderPending) {
       return {
         loading: true,
-        label: "generating GLB",
+        label: ARTIFACT_GENERATING_LABEL,
         title: viewerLoadingLabel
       };
     }
@@ -5679,7 +5492,7 @@ export default function CadWorkspace({
     selectedEntryHasImplicit,
     selectedEntryHasMesh,
     selectedEntryHasUrdf,
-    selectedGeneratorRunning,
+    selectedArtifactGenerating,
     selectedStepArtifactRenderPending,
     selectedStepModuleLoading,
     stepUpdateInProgress,
@@ -8108,7 +7921,6 @@ export default function CadWorkspace({
         console.warn("Failed to refresh CAD catalog", error);
       }
     });
-    refreshCadGenerationStatus();
   }, [explicitFileParam, resetActiveDirectory, directorySelectionActive]);
 
   const handleRevealEntryInExplorerView = useCallback((entry) => {
@@ -8158,6 +7970,13 @@ export default function CadWorkspace({
   }, [selectedEntry, selectedEntryHasReferences]);
 
   const handleToggleFileSheet = useCallback(() => {
+    if (appearanceEditing) {
+      setAppearanceEditing(false);
+      if (selectedFileSheetKind) {
+        setTabToolsOpen(true);
+      }
+      return;
+    }
     if (!selectedFileSheetKind) {
       return;
     }
@@ -8170,7 +7989,7 @@ export default function CadWorkspace({
       }
       return nextOpen;
     });
-  }, [isDesktop, selectedFileSheetKind, setThemeMenuOpen, setTabToolsOpen]);
+  }, [appearanceEditing, isDesktop, selectedFileSheetKind, setThemeMenuOpen, setTabToolsOpen]);
 
   const handleDownloadFileAsset = useCallback((entry, asset = "output", assetInfo = null) => {
     const fileRef = entry ? fileKey(entry) : "";
@@ -8272,6 +8091,7 @@ export default function CadWorkspace({
       return;
     }
     const busyKey = `${fileRef}:export:${exportFormat}`;
+    const moduleUrl = entry ? entryAssetUrl(entry, "implicit") : "";
     const currentParameterValues = fileRef === selectedKey ? implicitParameterValues : null;
     const currentAnimationState = fileRef === selectedKey ? selectedImplicitAnimationViewState : null;
     setCopyStatus("");
@@ -8281,6 +8101,7 @@ export default function CadWorkspace({
       setCopyStatus(`Exporting ${exportFormat.toUpperCase()}...`);
       const payload = await requestImplicitCadExport({
         file: fileRef,
+        moduleUrl,
         format: exportFormat,
         parameterValues: currentParameterValues,
         animationState: currentAnimationState,
@@ -8304,6 +8125,41 @@ export default function CadWorkspace({
     selectedImplicitAnimationViewState,
     selectedKey
   ]);
+
+  const handleExportStepFile = useCallback(async (entry, format) => {
+    const fileRef = entry ? fileKey(entry) : "";
+    const exportFormat = String(format || "").trim().toLowerCase();
+    if (!fileRef || !exportFormat || typeof window === "undefined") {
+      return;
+    }
+    const busyKey = `${fileRef}:export:${exportFormat}`;
+    setCopyStatus("");
+    setScreenshotStatus("");
+    setFileAccessBusyKey(busyKey);
+    try {
+      setCopyStatus(`Exporting ${stepExportFormatLabel(exportFormat)}...`);
+      const payload = await requestStepExport({ file: fileRef, format: exportFormat });
+      if (payload?.cancelled) {
+        // User dismissed the native save dialog — clear the in-progress status, no error.
+        setCopyStatus("");
+        return;
+      }
+      const filename = String(payload?.filename || "").trim();
+      const downloadUrl = String(payload?.downloadUrl || "").trim();
+      if (downloadUrl) {
+        const result = triggerUrlDownload(downloadUrl, { filename });
+        setCopyStatus(result.message);
+      } else {
+        const savedPath = String(payload?.path || "").trim();
+        const label = filename || stepExportFormatLabel(exportFormat);
+        setCopyStatus(savedPath ? `Exported ${label} to ${savedPath}` : `Exported ${label}`);
+      }
+    } catch (error) {
+      setCopyStatus(error instanceof Error ? error.message : "Export failed");
+    } finally {
+      setFileAccessBusyKey((current) => (current === busyKey ? "" : current));
+    }
+  }, []);
 
   const handleDrawingStrokesChange = useCallback((nextStrokes) => {
     const normalized = cloneDrawingStrokes(nextStrokes);
@@ -8457,6 +8313,32 @@ export default function CadWorkspace({
     viewerLoading
   ]);
 
+  // Exit orbit/preview mode and restore the pre-preview UI, from the floating
+  // toolbar's "Exit orbit" button. Mirrors the Escape-key exit in
+  // useCadWorkspaceShortcuts; keep the two restore paths in sync.
+  const handleExitPreviewMode = useCallback(() => {
+    if (!previewMode) {
+      return;
+    }
+    const previousUiState = previewUiStateRef.current;
+    previewUiStateRef.current = null;
+    setPreviewMode(false);
+    if (previousUiState) {
+      setViewerAlertOpen(previousUiState.viewerAlertOpen);
+      setThemeMenuOpen(previousUiState.themeMenuOpen);
+      setSidebarOpen(previousUiState.sidebarOpen);
+      setTabToolsOpen(previousUiState.tabToolsOpen);
+      setTabToolMode(previousUiState.tabToolMode);
+    }
+  }, [
+    previewMode,
+    setSidebarOpen,
+    setTabToolMode,
+    setTabToolsOpen,
+    setThemeMenuOpen,
+    setViewerAlertOpen
+  ]);
+
   const toggleDirectory = (directoryId) => {
     setFileViewerDirectoryStateInitialized(true);
     setExpandedDirectoryIds((current) => {
@@ -8498,11 +8380,12 @@ export default function CadWorkspace({
     activeReferenceTreeNodeId;
   const canUndoDrawing = drawingUndoStack.length > 0;
   const canRedoDrawing = drawingRedoStack.length > 0;
-  const fileSheetOpen = !!selectedFileSheetKind && tabToolsOpen && !previewMode;
+  const fileSheetOpen = !!selectedFileSheetKind && selectedFileSheetHasSections && tabToolsOpen && !previewMode && !appearanceEditing;
+  const appearancePanelOpen = isDesktop && appearanceEditing && !previewMode;
   const activeSidebarWidth = desktopSidebarOpen
     ? resolvedDesktopPanelWidths.sidebarWidth
     : 0;
-  const activeSheetWidth = desktopFileSheetOpen
+  const activeSheetWidth = (desktopFileSheetOpen && !appearanceEditing) || appearancePanelOpen
     ? resolvedDesktopPanelWidths.sheetWidth
     : 0;
   const sidebarShellWidth = isDesktop && desktopSidebarOpen
@@ -8541,28 +8424,34 @@ export default function CadWorkspace({
     { id: DRAWING_TOOL.ERASE, label: "Erase", Icon: Eraser }
   ];
   const renderDisplaySettings = isStepView ? displaySettings : null;
-  const themeSections = (
-    <>
-      {isStepView ? (
-        <DisplaySettingsSection
-          displaySettings={displaySettings}
-          updateDisplaySettings={updateDisplaySettings}
-          clipBounds={selectedMeshData?.bounds || null}
-          showClip
-        />
-      ) : null}
-      <ThemeSettingsSections
-        themePresets={availableThemePresets}
-        themeSettings={themeSettings}
-        themePresetId={themePresetId}
-        resolvedColorSchemeMode={resolvedColorSchemeMode}
-        updateThemeSettings={updateThemeSettings}
-        handleResetThemeSettings={handleResetThemeSettings}
-        handleSaveCustomThemePreset={handleSaveCustomThemePreset}
-        handleUpdateThemePresetSettings={handleUpdateThemePresetSettings}
-      />
-    </>
-  );
+  const themeTabs = [
+    isStepView
+      ? buildDisplaySettingsTab({
+          displaySettings,
+          updateDisplaySettings
+        })
+      : null,
+    // Clip (section plane) is its own tab so the axis sliders have room and the
+    // Display tab stays focused on appearance/edges.
+    isStepView
+      ? buildClipSettingsTab({
+          displaySettings,
+          updateDisplaySettings,
+          clipBounds: selectedMeshData?.bounds || null
+        })
+      : null,
+    // Exploded view is its own tab so the auto-first layout controls and the
+    // optional per-part step authoring have room to be self-explanatory.
+    isStepView
+      ? buildExplodedSettingsTab({
+          displaySettings,
+          updateDisplaySettings,
+          explodeMeshData: selectedMeshData || null
+        })
+      : null
+    // Appearance is global theming, not file-specific — it lives in the
+    // navbar-triggered appearance editor (AppearanceEditorPanel), not here.
+  ].filter(Boolean);
 
   return (
     <SidebarProvider
@@ -8595,7 +8484,7 @@ export default function CadWorkspace({
           viewerPerspectiveRef={activePerspectiveRef}
           themeSettings={resolvedThemeSettings}
           displaySettings={renderDisplaySettings}
-          onProjectionChange={isStepView ? updateDisplayProjection : undefined}
+          onProjectionChange={isStepView ? updateThemeProjection : undefined}
           onDisplayModeChange={isStepView ? updateDisplayMode : undefined}
           previewMode={previewMode}
           viewportFrameInsets={viewportFrameInsets}
@@ -8677,14 +8566,11 @@ export default function CadWorkspace({
           entryHasDxf={entryHasDxf}
           entryHasGcode={entryHasGcode}
           entryHasUrdf={entryHasUrdf}
-          activeGenerationFiles={activeGeneratorFiles}
           activeStepArtifactGenerationFile={activeStepArtifactGenerationFiles}
           stepArtifactGenerationAvailable={stepArtifactGenerationAvailable}
           themePresets={availableThemePresets}
           themeSettings={themeSettings}
           themePresetId={themePresetId}
-          resolvedColorSchemeMode={resolvedColorSchemeMode}
-          onColorSchemePreferenceChange={handleColorSchemePreferenceChange}
           updateThemeSettings={updateThemeSettings}
           handleResetThemeSettings={handleResetThemeSettings}
           handleSaveCustomThemePreset={handleSaveCustomThemePreset}
@@ -8701,12 +8587,16 @@ export default function CadWorkspace({
           fileAccessBusyKey={fileAccessBusyKey}
           onDownloadFileAsset={handleDownloadFileAsset}
           onExportImplicitFile={handleExportImplicitFile}
+          onExportStepFile={handleExportStepFile}
           onRevealFileAsset={handleRevealFileAsset}
           onRevealInExplorerView={handleRevealEntryInExplorerView}
           onCopyFileAssetReference={handleCopyFileAssetReference}
-          fileSheetKind={selectedFileSheetKind}
+          fileSheetKind={selectedFileSheetHasSections ? selectedFileSheetKind : ""}
           fileSheetOpen={fileSheetOpen}
           onToggleFileSheet={handleToggleFileSheet}
+          appearanceEditing={appearanceEditing}
+          onOpenAppearanceEditor={openAppearanceEditor}
+          onCloseAppearanceEditor={closeAppearanceEditor}
           navigationAvailable={directoryNavigationAvailable}
         />
 
@@ -8729,7 +8619,6 @@ export default function CadWorkspace({
               entryHasDxf={entryHasDxf}
               entryHasGcode={entryHasGcode}
               entryHasUrdf={entryHasUrdf}
-              activeGenerationFiles={activeGeneratorFiles}
               activeStepArtifactGenerationFile={activeStepArtifactGenerationFiles}
               stepArtifactGenerationAvailable={stepArtifactGenerationAvailable}
               canRevealFileAssets={fileRevealAvailable}
@@ -8738,6 +8627,7 @@ export default function CadWorkspace({
               fileAccessBusyKey={fileAccessBusyKey}
               onDownloadFileAsset={handleDownloadFileAsset}
               onExportImplicitFile={handleExportImplicitFile}
+              onExportStepFile={handleExportStepFile}
               onRevealFileAsset={handleRevealFileAsset}
               onRevealInExplorerView={handleRevealEntryInExplorerView}
               onCopyFileAssetReference={handleCopyFileAssetReference}
@@ -8773,8 +8663,8 @@ export default function CadWorkspace({
                 handleSelectTabToolMode={handleSelectTabToolMode}
                 displayMode={isStepView ? displaySettings.mode : undefined}
                 onDisplayModeChange={isStepView ? updateDisplayMode : undefined}
-                projection={isStepView ? displaySettings.projection : undefined}
-                onProjectionChange={isStepView ? updateDisplayProjection : undefined}
+                projection={isStepView ? resolvedThemeSettings.projection : undefined}
+                onProjectionChange={isStepView ? updateThemeProjection : undefined}
                 viewerLoading={viewerLoading}
                 selectedMeshData={selectedMeshData}
                 selectedDxfData={selectedDxfData}
@@ -8789,7 +8679,10 @@ export default function CadWorkspace({
                 canRedoDrawing={canRedoDrawing}
                 drawingStrokes={drawingStrokes}
                 handleEnterPreviewMode={handleEnterPreviewMode}
+                handleExitPreviewMode={handleExitPreviewMode}
                 handleScreenshotCopy={handleScreenshotCopy}
+                onExportStepFile={handleExportStepFile}
+                fileAccessBusyKey={fileAccessBusyKey}
               />
 
               {!previewMode && (directorySelectionActive || (!selectedEntry && !missingFileRef && !fileParamSelectionPending)) ? (
@@ -8832,9 +8725,9 @@ export default function CadWorkspace({
                 localFileOpenAvailable={fileRevealAvailable}
                 fileAccessBusyKey={fileAccessBusyKey}
                 onOpenFileAsset={handleRevealFileAsset}
-                suppressDynamicMetadataStatus={selectedGeneratorRunning}
+                suppressDynamicMetadataStatus={selectedArtifactGenerating}
                 statusItems={selectedFileStatusItems}
-                themeSections={themeSections}
+                themeTabs={themeTabs}
                 openSectionIds={effectiveFileSheetOpenSectionIds}
                 onOpenSectionIdsChange={handleFileSheetOpenSectionIdsChange}
               />
@@ -8864,9 +8757,9 @@ export default function CadWorkspace({
                 localFileOpenAvailable={fileRevealAvailable}
                 fileAccessBusyKey={fileAccessBusyKey}
                 onOpenFileAsset={handleRevealFileAsset}
-                suppressDynamicMetadataStatus={selectedGeneratorRunning}
+                suppressDynamicMetadataStatus={selectedArtifactGenerating}
                 statusItems={selectedFileStatusItems}
-                themeSections={themeSections}
+                themeTabs={themeTabs}
                 openSectionIds={effectiveFileSheetOpenSectionIds}
                 onOpenSectionIdsChange={handleFileSheetOpenSectionIdsChange}
               />
@@ -8886,11 +8779,10 @@ export default function CadWorkspace({
                 stepTreeRoot={displayStepTreeRoot}
                 assemblyMates={selectedAssemblyMates}
                 expandedTreeNodeIds={expandedStepTreeNodeIds}
-                stepTreeRootShowMore={stepTreeRootShowMore}
-                onStepTreeRootShowMoreChange={setStepTreeRootShowMore}
                 loadableTreeNodeIds={loadableStepTreeTopologyNodeIds}
                 selectedPartIds={selectedPartIds}
                 selectedReferenceIds={selectedReferenceIds}
+                selectedReferences={selectedReferenceItems}
                 selectedMateIds={selectedMateIds}
                 selectableNodeIds={isolatedStepTreeSelectableNodeIds}
                 activeTreeNodeId={activeStepTreeNodeId}
@@ -8935,6 +8827,7 @@ export default function CadWorkspace({
                   onAnimationReset: handleStepModuleAnimationReset,
                   onAnimationScrub: handleStepModuleAnimationScrub,
                   onAnimationSpeedChange: handleStepModuleAnimationSpeedChange,
+                  onAnimationLoopToggle: handleStepModuleAnimationLoopToggle,
                   onEnabledChange: handleStepModuleEnabledChange,
                   onCopyParams: handleCopyStepModuleParams,
                   onPasteParams: handlePasteStepModuleParams
@@ -8944,9 +8837,9 @@ export default function CadWorkspace({
                 localFileOpenAvailable={fileRevealAvailable}
                 fileAccessBusyKey={fileAccessBusyKey}
                 onOpenFileAsset={handleRevealFileAsset}
-                suppressDynamicMetadataStatus={selectedGeneratorRunning}
+                suppressDynamicMetadataStatus={selectedArtifactGenerating}
                 statusItems={selectedFileStatusItems}
-                themeSections={themeSections}
+                themeTabs={themeTabs}
                 openSectionIds={effectiveFileSheetOpenSectionIds}
                 onOpenSectionIdsChange={handleFileSheetOpenSectionIdsChange}
               />
@@ -9005,9 +8898,9 @@ export default function CadWorkspace({
                 localFileOpenAvailable={fileRevealAvailable}
                 fileAccessBusyKey={fileAccessBusyKey}
                 onOpenFileAsset={handleRevealFileAsset}
-                suppressDynamicMetadataStatus={selectedGeneratorRunning}
+                suppressDynamicMetadataStatus={selectedArtifactGenerating}
                 statusItems={selectedFileStatusItems}
-                themeSections={themeSections}
+                themeTabs={themeTabs}
                 openSectionIds={effectiveFileSheetOpenSectionIds}
                 onOpenSectionIdsChange={handleFileSheetOpenSectionIdsChange}
               />
@@ -9028,9 +8921,9 @@ export default function CadWorkspace({
                 localFileOpenAvailable={fileRevealAvailable}
                 fileAccessBusyKey={fileAccessBusyKey}
                 onOpenFileAsset={handleRevealFileAsset}
-                suppressDynamicMetadataStatus={selectedGeneratorRunning}
+                suppressDynamicMetadataStatus={selectedArtifactGenerating}
                 statusItems={selectedFileStatusItems}
-                themeSections={themeSections}
+                themeTabs={themeTabs}
                 openSectionIds={effectiveFileSheetOpenSectionIds}
                 onOpenSectionIdsChange={handleFileSheetOpenSectionIdsChange}
               />
@@ -9059,6 +8952,7 @@ export default function CadWorkspace({
                   onAnimationReset: handleImplicitAnimationReset,
                   onAnimationScrub: handleImplicitAnimationScrub,
                   onAnimationSpeedChange: handleImplicitAnimationSpeedChange,
+                  onAnimationLoopToggle: handleImplicitAnimationLoopToggle,
                   onCopyParams: handleCopyImplicitParams,
                   onPasteParams: handlePasteImplicitParams
                 }}
@@ -9072,11 +8966,29 @@ export default function CadWorkspace({
                 localFileOpenAvailable={fileRevealAvailable}
                 fileAccessBusyKey={fileAccessBusyKey}
                 onOpenFileAsset={handleRevealFileAsset}
-                suppressDynamicMetadataStatus={selectedGeneratorRunning}
+                suppressDynamicMetadataStatus={selectedArtifactGenerating}
                 statusItems={selectedFileStatusItems}
-                themeSections={themeSections}
+                themeTabs={themeTabs}
                 openSectionIds={effectiveFileSheetOpenSectionIds}
                 onOpenSectionIdsChange={handleFileSheetOpenSectionIdsChange}
+              />
+            ) : null}
+
+            {appearanceEditing ? (
+              <AppearanceEditorPanel
+                open
+                isDesktop={isDesktop}
+                width={activeSheetWidth || tabToolsWidth}
+                onClose={closeAppearanceEditor}
+                onStartResize={handleStartFileSheetResize}
+                themePresets={availableThemePresets}
+                themeSettings={themeSettings}
+                themePresetId={themePresetId}
+                resolvedColorSchemeMode={resolvedColorSchemeMode}
+                updateThemeSettings={updateThemeSettings}
+                handleResetThemeSettings={handleResetThemeSettings}
+                handleSaveCustomThemePreset={handleSaveCustomThemePreset}
+                handleUpdateThemePresetSettings={handleUpdateThemePresetSettings}
               />
             ) : null}
           </div>

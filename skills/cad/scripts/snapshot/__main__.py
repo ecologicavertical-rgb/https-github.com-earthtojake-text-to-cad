@@ -16,19 +16,32 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote, urlparse
 
+# Warm-daemon shim: must run BEFORE the cadgen imports below (which load
+# cadgen/OCP at module import time). The daemon sets CADGEN_DAEMON_CHILD so it
+# never recurses; the stdlib-only client keeps the cold path overhead-free.
+if os.environ.get("CADGEN_WARM") == "1" and not os.environ.get("CADGEN_DAEMON_CHILD"):
+    _daemon_scripts_dir = str(Path(__file__).resolve().parents[1])
+    if _daemon_scripts_dir not in sys.path:
+        sys.path.insert(0, _daemon_scripts_dir)
+    from cadgen_daemon.client import run_via_daemon
+
+    _warm_exit = run_via_daemon("snapshot", sys.argv[1:], os.getcwd())
+    if _warm_exit is not None:
+        raise SystemExit(_warm_exit)
+
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 PACKAGES_DIR = SCRIPTS_DIR / "packages"
-CADPY_SRC_DIR = PACKAGES_DIR / "cadpy" / "src"
+CADPY_SRC_DIR = PACKAGES_DIR / "cadgen" / "src"
 for runtime_path in (SCRIPTS_DIR, PACKAGES_DIR, CADPY_SRC_DIR):
     runtime_path_text = str(runtime_path)
     if runtime_path_text not in sys.path:
         sys.path.insert(0, runtime_path_text)
 
-import cadpy.cad_ref_syntax as cad_ref_syntax
-import cadpy.lookup as lookup
-from cadpy.render import existing_part_glb_path, part_glb_path
-from cadpy.step_targets import ResolvedStepTarget, StepTopologyArtifact, StepTopologyArtifactError
+import cadgen.cad_ref_syntax as cad_ref_syntax
+import cadgen.lookup as lookup
+from cadgen.catalog import render_package_dir
+from cadgen.step_targets import ResolvedStepTarget, StepTopologyArtifact, StepTopologyArtifactError
 
 
 SNAPSHOT_ORIGIN = "http://snapshot.local"
@@ -150,7 +163,7 @@ def help_text() -> str:
   python scripts/snapshot --job -
   python scripts/snapshot --input models/part.step --output /tmp/part.png --appearance workbench
 
-Shortcut flags are for common STEP/STP snapshots. --job accepts one render job, an array of render jobs, or { "jobs": [...] }. Every job input must be a relative or absolute .step/.stp path, or a same-stem Python generator; direct GLB/STL/3MF/DXF/G-code/robot-description inputs are unsupported. The default appearance is the workbench saved theme. --appearance accepts a saved theme name, an inline JSON appearance settings object, or a JSON appearance settings file path. --display accepts solid, rendered, transparent, hidden_edges, hidden_lines_removed, unshaded, wireframe, an inline JSON display settings object, or a JSON display settings file path. Projection, exploded view, and edge styling belong in display JSON, for example {"projection":"orthographic","mode":"rendered","exploded":{"enabled":true,"axis":"z","spacing":1.6},"edges":{"color":"#132232"}}. Use {"axis":"radial"} for outward radial disassembly. --camera accepts a preset, azimuth:elevation pair, or JSON object with preset, position, target, up, and zoom fields. --focus and --hide accept one or more selector refs such as #o1.2 for parts or subassemblies; pass the flag repeatedly or list refs after the flag. Option JSON is direct settings JSON, not a wrapped job fragment. Full JSON jobs use top-level appearance and display. Use --view-labels to burn the camera/view label into shortcut outputs. Use --params with STEP parameter sidecar JSON values, and --size-profile for default dimensions such as simple, diagnostic, labeled, assembly, presentation, orbit, or contact-sheet. Output file names are saved with a shared UTC seconds timestamp before the extension.
+Shortcut flags are for common STEP/STP snapshots. --job accepts one render job, an array of render jobs, or { "jobs": [...] }. Every job input must be a relative or absolute .step/.stp path, or a same-stem Python generator; direct GLB/STL/3MF/DXF/G-code/robot-description inputs are unsupported. The default appearance is the workbench saved theme. --appearance accepts a saved theme name, an inline JSON appearance settings object, or a JSON appearance settings file path. --display accepts solid, rendered, transparent, hidden_edges, hidden_lines_removed, unshaded, wireframe, an inline JSON display settings object, or a JSON display settings file path. Projection is a theme trait taken from the appearance (the default workbench/light theme is orthographic; the presentation stage themes are perspective); pass {"projection":"perspective"} in display JSON only to override it for a one-off. Exploded view and edge styling belong in display JSON. The exploded view is an ordered step document: {"mode":"rendered","exploded":{"enabled":true,"amount":1,"steps":[{"type":"translate","targets":["o1.2"],"axis":[0,0,1],"distance":40}]},"edges":{"color":"#132232"}} moves the o1.2 subtree 40mm up. Steps may be "translate" (axis+distance), "rotate" (axis+origin+angleDeg), or "radial" (axis+center+distance); "targets" are occurrence-path prefixes; "amount" is the 0..1 scrub. Omit "steps" to auto-generate from hints: {"exploded":{"enabled":true,"auto":{"mode":"auto","gapScale":1.4,"depth":1}}} where mode is auto|x|y|z|radial. --camera accepts a preset, azimuth:elevation pair, or JSON object with preset, position, target, up, and zoom fields. --focus and --hide accept one or more selector refs such as #o1.2 for parts or subassemblies; pass the flag repeatedly or list refs after the flag. Option JSON is direct settings JSON, not a wrapped job fragment. Full JSON jobs use top-level appearance and display. Use --view-labels to burn the camera/view label into shortcut outputs. Use --params with STEP parameter sidecar JSON values, and --size-profile for default dimensions such as simple, diagnostic, labeled, assembly, presentation, orbit, or contact-sheet. Output file names are saved with a shared UTC seconds timestamp before the extension.
 """
 
 
@@ -541,11 +554,16 @@ def input_kind(file_path: Path) -> str:
 
 
 def logical_step_path_for_python_source(source_path: Path) -> Path:
+    # `<name>.step.py` -> `<name>.step` (strip only `.py`; the stem already ends in `.step`).
+    name = source_path.name
+    if name.endswith(".step.py"):
+        return source_path.with_name(name[: -len(".py")])
     return source_path.with_suffix(".step")
 
 
 def same_stem_python_generator_path(step_path: Path) -> Path | None:
-    candidate = step_path.with_suffix(".py")
+    # The generator for `<name>.step` is `<name>.step.py` (append `.py` to the full step filename).
+    candidate = step_path.with_name(step_path.name + ".py")
     try:
         return candidate if re.search(r"\bgen_step\s*\(", candidate.read_text(encoding="utf-8")) else None
     except OSError:
@@ -575,8 +593,18 @@ def asset_url_for_path(file_path: Path, root_path: Path) -> str:
     return f"/__render_asset/{encode_path_param(file_path.resolve().relative_to(root_path.resolve()).as_posix())}"
 
 
-def step_parameter_path_for_step_source(source_path: Path) -> Path:
-    return source_path.with_name(f".{source_path.stem}.step.js")
+def step_parameter_path_for_step_source(package_dir: Path, input_path: Path) -> Path | None:
+    """The hand-authored JS sidecar a model declares via its package descriptor's
+    ``paramsPath`` (model-folder-relative, set from gen_step()'s ``params``). Returns None
+    when the model declares no sidecar — there is no filename convention."""
+    try:
+        descriptor = json.loads((package_dir / "assembly.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    params_path = str(descriptor.get("paramsPath") or "").strip()
+    if not params_path:
+        return None
+    return (input_path.parent / params_path).resolve()
 
 
 def has_step_parameter_render_values(value: object) -> bool:
@@ -679,7 +707,7 @@ def cad_ref_for_step_path(repo_root: Path, step_path: Path) -> str:
 def load_ensure_step_topology_artifact():
     global ensure_step_topology_artifact
     if ensure_step_topology_artifact is None:
-        from cadpy.step_artifacts import ensure_step_topology_artifact as imported_ensure
+        from cadgen.step_artifacts import ensure_step_topology_artifact as imported_ensure
 
         ensure_step_topology_artifact = imported_ensure
     return ensure_step_topology_artifact
@@ -730,6 +758,9 @@ def ensure_render_job_step_artifact(
         kind="part",
         source_path=input_path,
         step_path=step_path,
+        # A job input naming the .py generator must keep using the generator
+        # entry even when a same-stem exported .step exists beside it.
+        explicit_python=input_path.suffix.lower() == ".py",
     )
     try:
         ensure_artifact = load_ensure_step_topology_artifact()
@@ -871,22 +902,25 @@ def resolve_render_job(
         selector_index=artifact_selector_index(artifact),
     )
 
-    glb_path = existing_part_glb_path(input_path) or part_glb_path(input_path)
-    if not glb_path.exists():
-        raise SnapshotError(f"STEP/STP render input is missing its CAD Viewer GLB artifact: {glb_path}")
+    # The render cache is keyed by the ENTRY filename (`source_path`: the `.step.py` generator for
+    # a generated model, or the `.step`/`.stp` itself), not the logical step path.
+    package_dir = render_package_dir(source_path)
+    if not package_dir.is_dir():
+        raise SnapshotError(f"STEP/STP render input is missing its render package: {package_dir}")
 
     has_param_render = has_step_parameter_render_values(job.get("stepParameters"))
     animated_params = step_parameter_render_values_are_animated(job.get("stepParameters"))
-    step_parameter_path = step_parameter_path_for_step_source(input_path)
+    step_parameter_path = step_parameter_path_for_step_source(package_dir, input_path)
 
     mode = str(job.get("mode") or "view").strip().lower()
     if mode not in SUPPORTED_RENDER_MODES:
         raise SnapshotError(f"Unsupported render mode: {mode or '(missing)'}")
     if has_param_render and mode != "view":
         raise SnapshotError("stepParameters support only view mode; set display.mode for display-style changes")
-    if has_param_render and not step_parameter_path.exists():
+    if has_param_render and (step_parameter_path is None or not step_parameter_path.exists()):
         raise SnapshotError(
-            f"STEP/STP render stepParameters require a CAD Viewer STEP parameter sidecar: {step_parameter_path}"
+            "STEP/STP render stepParameters require a parameter sidecar the model declares "
+            f"(gen_step params / descriptor paramsPath): {input_path}"
         )
 
     outputs = job.get("outputs") if isinstance(job.get("outputs"), list) else []
@@ -933,10 +967,18 @@ def resolve_render_job(
         "inputPath": str(input_path),
         "inputUrl": asset_url_for_path(input_path, root_path),
         "kind": kind,
-        "glbPath": str(glb_path),
-        "glbUrl": asset_url_for_path(glb_path, root_path),
+        "packagePath": str(package_dir),
     }
-    if step_parameter_path.exists():
+    # Component-GLB package (the canonical render artifact for every STEP model): inline
+    # the descriptor and pre-resolve one asset URL per unique component GLB so the renderer
+    # fetches and composes them in world space.
+    descriptor = json.loads((package_dir / "assembly.json").read_text())
+    component_urls = {
+        cid: asset_url_for_path(package_dir / str(entry.get("glb", "")), root_path)
+        for cid, entry in (descriptor.get("components") or {}).items()
+    }
+    resolved["package"] = {"descriptor": descriptor, "componentUrls": component_urls}
+    if step_parameter_path is not None and step_parameter_path.exists():
         resolved["stepParameterPath"] = str(step_parameter_path)
         resolved["stepParameterUrl"] = asset_url_for_path(step_parameter_path, root_path)
 

@@ -1,19 +1,19 @@
 # Supported exports
 
-Read this file when the user requests STL, 3MF, or native GLB output from CAD geometry. For 2D DXF output, use the `$dxf` skill; DXF uses a separate `gen_dxf()` source contract.
+Read this file when the user requests STL, 3MF, or native GLB output from CAD geometry. For 2D DXF output, use the `$dxf` skill; DXF uses a separate `gen_dxf()` contract in a dedicated `<name>.dxf.py` drawing generator (never inside a `.step.py`).
 
 ## Policy
 
 STL, 3MF, and native GLB are mesh sidecars, not substitutes for STEP. Generate and validate STEP first, then export requested sidecars from the same `scripts/step` run. Do not treat sidecar renders as CAD validation; inspect and snapshot the primary STEP per the standard workflow.
 
-Native GLB sidecars are ordinary glTF 2.0 binary files for external tools: Y-up, meter-scaled, and free of the CAD Viewer `STEP_topology` extension. Do not confuse them with the hidden `.<name>.step.glb` CAD Viewer topology artifact.
+Native GLB sidecars are ordinary glTF 2.0 binary files for external tools: Y-up, meter-scaled, and free of the CAD Viewer `STEP_topology` extension. Do not confuse them with the CAD Viewer render artifact — the component-GLB package directory at `<folder>/__cadgen__/models/<name>.step/` (an `assembly.json` descriptor plus a `components/` dir of content-addressed GLBs).
 
 ## Tool
 
 Use `scripts/step` with a generated Python source:
 
 ```bash
-python scripts/step path/to/model.py \
+python scripts/step path/to/model.step.py \
   --stl meshes/model.stl \
   --3mf meshes/model.3mf \
   --glb meshes/model.glb
@@ -52,7 +52,7 @@ Use tighter tolerances for small curved parts or visual fidelity. Use looser tol
 Example:
 
 ```bash
-python scripts/step models/bracket.py \
+python scripts/step models/bracket.step.py \
   --stl meshes/bracket.stl \
   --glb meshes/bracket.glb \
   --mesh-tolerance 0.2 \

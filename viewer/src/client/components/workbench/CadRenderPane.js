@@ -399,8 +399,11 @@ export default function CadRenderPane({
   const dxfMeshPreviewReady = dxfMode && activeDxfViewMode === "3d" && dxf3dAvailable;
   const activeMeshData = dxfMeshPreviewReady ? selectedDxfMeshData : selectedMeshData;
   const stepDisplaySettingsActive = renderFormat === RENDER_FORMAT.STEP && !!displaySettings && !dxfMode && !pathPreviewMode;
+  // Projection is a theme trait now; STEP views take it from the active theme
+  // (Light/Dark are orthographic, stage themes perspective), everything else
+  // keeps its historical perspective framing.
   const cadProjection = stepDisplaySettingsActive
-    ? normalizeCameraProjection(displaySettings.projection)
+    ? normalizeCameraProjection(themeSettings?.projection)
     : CAMERA_PROJECTION.PERSPECTIVE;
   const activeModelKey = dxfMeshPreviewReady ? (selectedDxfKey || selectedKey) : selectedKey;
   const stepBoundsAnimationActive = Boolean(resolvedStepParameters?.animationState?.playing);
@@ -622,7 +625,7 @@ export default function CadRenderPane({
         >
           <Alert
             variant="destructive"
-            className="cad-glass-popover pointer-events-auto w-full max-w-xl min-w-0 p-5 text-center shadow-lg"
+            className="cad-glass-popover pointer-events-auto w-full max-w-xl min-w-0 p-4 text-center shadow-lg"
           >
             <p className="col-start-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-destructive">
               File does not exist
