@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   Crosshair,
   Focus,
+  MessageSquarePlus,
   MousePointer2,
   Orbit,
   Pause,
@@ -58,7 +59,8 @@ function DesktopFloatingToolBar({
   canRedoDrawing,
   drawingStrokes,
   handleEnterPreviewMode,
-  handleScreenshotCopy
+  handleScreenshotCopy,
+  handleOpenFeedback
 }) {
   const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
   const dxfMode = renderFormat === RENDER_FORMAT.DXF;
@@ -175,6 +177,15 @@ function DesktopFloatingToolBar({
           >
             <Focus className="size-3" strokeWidth={2} aria-hidden="true" />
           </ToolbarButton>
+
+          {handleOpenFeedback ? (
+            <ToolbarButton
+              label="Give feedback"
+              onClick={() => handleOpenFeedback()}
+            >
+              <MessageSquarePlus className="size-3.5" strokeWidth={2} aria-hidden="true" />
+            </ToolbarButton>
+          ) : null}
         </div>
       </TooltipProvider>
 
